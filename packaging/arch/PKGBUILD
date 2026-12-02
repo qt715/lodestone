@@ -5,7 +5,7 @@ pkgdesc='VIA keyboard configurator with Keychron Hall-effect controls'
 arch=('x86_64' 'aarch64')
 url='https://github.com/qt715/lodestone'
 license=('GPL-3.0-or-later')
-depends=('gtk3' 'webkit2gtk-4.1' 'hidapi')
+depends=('gtk3' 'webkit2gtk-4.1' 'systemd-libs')
 makedepends=('bun' 'rust' 'pkgconf')
 
 build() {

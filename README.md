@@ -27,11 +27,11 @@ It runs as a web app (Chrome, Edge, Helium and other Chromium browsers, through 
 - Guided calibration.
 - Keychron per-key RGB, mixed lighting regions, lock indicators, wireless sleep timers.
 
-| Live travel | Advanced keys |
-| --- | --- |
-| ![Live travel](docs/screenshots/live-travel.png) | ![Advanced keys](docs/screenshots/advanced-keys.png) |
-| **Split keyboard with encoders** | **Lighting** |
-| ![Split keyboard keymap](docs/screenshots/keymap-split.png) | ![Lighting](docs/screenshots/lighting.png) |
+| Live travel                                                 | Advanced keys                                        |
+| ----------------------------------------------------------- | ---------------------------------------------------- |
+| ![Live travel](docs/screenshots/live-travel.png)            | ![Advanced keys](docs/screenshots/advanced-keys.png) |
+| **Split keyboard with encoders**                            | **Lighting**                                         |
+| ![Split keyboard keymap](docs/screenshots/keymap-split.png) | ![Lighting](docs/screenshots/lighting.png)           |
 
 Every page works against a simulated keyboard too: open the app with `?demo` (a Keychron K2 HE) or `?demo=via` (a split VIA keyboard), or click **Try the demo keyboard**.
 
@@ -72,7 +72,7 @@ bun install && bun run build
 
 ## Development
 
-Requirements: [Bun](https://bun.sh) 1.4+, and for the desktop app Rust (stable) plus the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (on Linux: WebKitGTK 4.1, GTK 3, hidapi).
+Requirements: [Bun](https://bun.sh) 1.4+, and for the desktop app Rust (stable) plus the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (on Linux: WebKitGTK 4.1, GTK 3, libudev).
 
 ```sh
 bun install

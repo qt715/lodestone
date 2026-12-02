@@ -14,9 +14,10 @@ tauri = { version = "2", features = [] }
 tokio = { version = "1", features = ["sync"] }
 
 # hidraw on Linux so each raw HID interface (usage page 0xFF60) is its own device node; the
-# libusb backend would detach the kernel driver and take the whole keyboard offline.
+# libusb backend would detach the kernel driver and take the whole keyboard offline. Static, so the
+# binary doesn't depend on the distribution's libhidapi version (0.14 lacks hid_send_output_report).
 [target.'cfg(target_os = "linux")'.dependencies]
-hidapi = { version = "2.6", default-features = false, features = ["linux-shared-hidraw"] }
+hidapi = { version = "2.6", default-features = false, features = ["linux-static-hidraw"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 hidapi = "2.6"
