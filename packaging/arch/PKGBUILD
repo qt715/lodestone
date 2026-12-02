@@ -7,6 +7,8 @@ url='https://github.com/qt715/lodestone'
 license=('GPL-3.0-or-later')
 depends=('gtk3' 'webkit2gtk-4.1' 'systemd-libs')
 makedepends=('bun' 'rust' 'pkgconf')
+# makepkg's -flto would put GCC bitcode into the C part of hidapi, which rust-lld can't link.
+options=('!lto')
 
 build() {
   local checkout=${LODESTONE_SOURCE:-"$startdir/../.."}
