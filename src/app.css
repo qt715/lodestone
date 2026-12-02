@@ -1,38 +1,367 @@
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
+
 /*
  * Design tokens. Panels use these variables and the shared classes below
- * (.panel, .card, .row, .field, .btn, .seg, .chip, .muted) instead of their own palettes.
+ * (.panel, .card, .row, .field, .btn, .seg, .chip, .muted, .mono) instead of their own palettes.
+ *
+ * <html> carries the user's appearance (src/lib/state/appearance.ts) as data attributes:
+ * data-theme, data-scheme (resolved light/dark), data-font, data-density, data-radius, data-keycap, data-motion, data-sidebar.
+ * Theme blocks match any element with data-theme + data-scheme, so a preview can wear another theme than the page.
  */
+
+/* Shape, type, spacing and motion: the same for every theme. */
 :root {
+  --font-size: 14px;
+
+  --radius: 8px;
+  --radius-sm: 6px;
+  --cap-radius: 6px;
+
+  --control-h: 34px;
+  --control-h-sm: 28px;
+  --gap: 16px;
+  --card-pad: 18px;
+  --panel-px: 32px;
+  --panel-py: 28px;
+
+  --duration: 160ms;
+  /* ease-out-quart */
+  --ease: cubic-bezier(0.165, 0.84, 0.44, 1);
+
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --focus-color: color-mix(in srgb, var(--accent) 75%, var(--fg));
+  --focus-ring: 0 0 0 2px var(--bg-raised), 0 0 0 4px var(--focus-color);
+}
+
+/* Font choice; a preview can scope its own data-font. */
+:root,
+[data-font='geist'] {
+  --font-sans: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SFMono-Regular', monospace;
+}
+[data-font='system'] {
+  --font-sans: system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Mono', 'DejaVu Sans Mono', monospace;
+}
+[data-font='mono'] {
+  --font-sans: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SFMono-Regular', monospace;
+  --font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SFMono-Regular', monospace;
+}
+:root[data-font='mono'] {
+  --font-size: 13px;
+}
+
+[data-density='compact'] {
+  --font-size: 13px;
+  --control-h: 28px;
+  --control-h-sm: 24px;
+  --gap: 10px;
+  --card-pad: 12px;
+  --panel-px: 20px;
+  --panel-py: 18px;
+}
+[data-font='mono'][data-density='compact'] {
+  --font-size: 12px;
+}
+
+[data-radius='sharp'] {
+  --radius: 2px;
+  --radius-sm: 2px;
+  --cap-radius: 2px;
+}
+[data-radius='round'] {
+  --radius: 14px;
+  --radius-sm: 10px;
+  --cap-radius: 10px;
+}
+
+[data-motion='reduce'] {
+  --duration: 0ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion='full']) {
+    --duration: 0ms;
+  }
+}
+
+/* Light and shadow depend on the scheme only; themes below set the colours. */
+:root,
+[data-scheme='dark'] {
   color-scheme: dark;
+  --cap-light: rgb(255 255 255 / 0.07);
+  --cap-shade: rgb(0 0 0 / 0.22);
+  --cap-lip: rgb(0 0 0 / 0.42);
+  --cap-drop: rgb(0 0 0 / 0.5);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.5);
+  --shadow-popover:
+    0 0 0 1px rgb(255 255 255 / 0.1), 0 2px 2px rgb(0 0 0 / 0.32), 0 8px 16px -4px rgb(0 0 0 / 0.4), 0 24px 32px -8px rgb(0 0 0 / 0.4);
+  --control-active: var(--surface-active);
+}
+[data-scheme='light'] {
+  color-scheme: light;
+  --cap-light: rgb(255 255 255 / 0.95);
+  --cap-shade: rgb(0 0 0 / 0.045);
+  --cap-lip: rgb(0 0 0 / 0.11);
+  --cap-drop: rgb(0 0 0 / 0.07);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.08);
+  --shadow-popover:
+    0 0 0 1px rgb(0 0 0 / 0.08), 0 1px 1px rgb(0 0 0 / 0.02), 0 4px 8px -4px rgb(0 0 0 / 0.04), 0 16px 24px -8px rgb(0 0 0 / 0.08);
+  --control-active: var(--surface);
+}
+
+/* Keycap style: tokens Keyboard.svelte and other cap drawings consume. */
+:root,
+[data-keycap='sculpted'] {
+  --cap-sheen: linear-gradient(180deg, var(--cap-light), transparent 40%, transparent 62%, var(--cap-shade));
+  --cap-shadow: inset 0 -3px 0 var(--cap-lip), inset 0 1px 0 var(--cap-light), 0 1px 2px var(--cap-drop);
+}
+[data-keycap='flat'] {
+  --cap-sheen: none;
+  /* A transparent shadow rather than none, so the token can be appended to other shadow lists. */
+  --cap-shadow: 0 0 transparent;
+}
+
+/*
+ * Vercel: Geist colour scale (vercel.com/geist/colors).
+ * Page = background-200, cards = background-100, borders gray-400, text gray-1000 / gray-900, accent blue-700.
+ */
+:root,
+[data-theme='vercel'][data-scheme='dark'] {
+  --bg: hsl(0 0% 0%);
+  --bg-raised: hsl(0 0% 4%);
+  --surface: hsl(0 0% 4%);
+  --surface-hover: hsl(0 0% 10%);
+  --surface-active: hsl(0 0% 16%);
+  --border: hsl(0 0% 18%);
+  --border-strong: hsl(0 0% 27%);
+  --fg: hsl(0 0% 93%);
+  --fg-muted: hsl(0 0% 63%);
+  --accent: hsl(212 100% 48%);
+  --accent-fg: hsl(0 0% 98%);
+  --primary: hsl(0 0% 93%);
+  --primary-fg: hsl(0 0% 4%);
+  --primary-hover: hsl(0 0% 80%);
+  --success: hsl(131 43% 57%);
+  --warning: hsl(39 100% 57%);
+  --danger: hsl(358 100% 69%);
+  --cap: hsl(0 0% 10%);
+  --cap-mod: hsl(0 0% 7%);
+  --cap-edge: hsl(0 0% 20%);
+  --cap-fg: hsl(0 0% 93%);
+  /* Travel / heatmap ramp, shallow to deep */
+  --travel-0: hsl(131 43% 57%);
+  --travel-1: hsl(39 100% 57%);
+  --travel-2: hsl(22 100% 58%);
+  --travel-3: hsl(358 100% 69%);
+}
+[data-theme='vercel'][data-scheme='light'] {
+  --bg: hsl(0 0% 98%);
+  --bg-raised: hsl(0 0% 100%);
+  --surface: hsl(0 0% 100%);
+  --surface-hover: hsl(0 0% 95%);
+  --surface-active: hsl(0 0% 90%);
+  --border: hsl(0 0% 92%);
+  --border-strong: hsl(0 0% 79%);
+  --fg: hsl(0 0% 9%);
+  --fg-muted: hsl(0 0% 30%);
+  --accent: hsl(212 100% 48%);
+  --accent-fg: hsl(0 0% 98%);
+  --primary: hsl(0 0% 9%);
+  --primary-fg: hsl(0 0% 100%);
+  --primary-hover: hsl(0 0% 22%);
+  --success: hsl(133 50% 32%);
+  --warning: hsl(30 100% 32%);
+  --danger: hsl(358 66% 48%);
+  --cap: hsl(0 0% 100%);
+  --cap-mod: hsl(0 0% 95%);
+  --cap-edge: hsl(0 0% 85%);
+  --cap-fg: hsl(0 0% 9%);
+  --travel-0: hsl(131 41% 46%);
+  --travel-1: hsl(35 100% 52%);
+  --travel-2: hsl(22 95% 52%);
+  --travel-3: hsl(358 75% 59%);
+}
+
+/* Midnight: Lodestone's original blue-grey look. */
+[data-theme='midnight'][data-scheme='dark'] {
   --bg: #0e0f13;
   --bg-raised: #15171d;
   --surface: #1b1e26;
   --surface-hover: #232733;
+  --surface-active: #2b3040;
   --border: #2a2f3b;
+  --border-strong: #454c5e;
   --fg: #e7e9ee;
   --fg-muted: #8b93a7;
   --accent: #7c9cff;
   --accent-fg: #0b1020;
+  --primary: var(--accent);
+  --primary-fg: var(--accent-fg);
+  --primary-hover: color-mix(in srgb, var(--accent) 85%, var(--fg));
   --success: #4ade80;
   --warning: #fbbf24;
   --danger: #f87171;
   --cap: #262a35;
   --cap-mod: #1d2029;
-  /* Travel / heatmap ramp, shallow to deep */
+  --cap-edge: #2a2f3b;
+  --cap-fg: #e7e9ee;
   --travel-0: #4ade80;
   --travel-1: #facc15;
   --travel-2: #fb923c;
   --travel-3: #f43f5e;
-  --radius: 10px;
-  --radius-sm: 6px;
-  font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
-  font-size: 14px;
-  line-height: 1.45;
+}
+[data-theme='midnight'][data-scheme='light'] {
+  --bg: #eef1f7;
+  --bg-raised: #f7f8fc;
+  --surface: #fbfcfe;
+  --surface-hover: #e6eaf4;
+  --surface-active: #dbe1ee;
+  --border: #d6dce9;
+  --border-strong: #a9b2c6;
+  --fg: #161a24;
+  --fg-muted: #586178;
+  --accent: #4c6ef5;
+  --accent-fg: #f7f8ff;
+  --primary: var(--accent);
+  --primary-fg: var(--accent-fg);
+  --primary-hover: color-mix(in srgb, var(--accent) 85%, var(--fg));
+  --success: #15803d;
+  --warning: #b45309;
+  --danger: #dc2626;
+  --cap: #fbfcfe;
+  --cap-mod: #e7ebf4;
+  --cap-edge: #c9d0df;
+  --cap-fg: #161a24;
+  --travel-0: #16a34a;
+  --travel-1: #ca8a04;
+  --travel-2: #ea580c;
+  --travel-3: #e11d48;
+}
+
+/* Ember: warm stone neutrals with an orange accent. */
+[data-theme='ember'][data-scheme='dark'] {
+  --bg: #12100e;
+  --bg-raised: #191613;
+  --surface: #1c1915;
+  --surface-hover: #27231e;
+  --surface-active: #322c26;
+  --border: #332d26;
+  --border-strong: #4d453b;
+  --fg: #f2ece4;
+  --fg-muted: #a89c8d;
+  --accent: #f57a2a;
+  --accent-fg: #1a0e05;
+  --primary: var(--accent);
+  --primary-fg: var(--accent-fg);
+  --primary-hover: color-mix(in srgb, var(--accent) 85%, var(--fg));
+  --success: #8cc47a;
+  --warning: #f2b445;
+  --danger: #f06a5d;
+  --cap: #27231e;
+  --cap-mod: #1f1b17;
+  --cap-edge: #3b342c;
+  --cap-fg: #f2ece4;
+  --travel-0: #9ccc65;
+  --travel-1: #f2c14e;
+  --travel-2: #f08a3e;
+  --travel-3: #e8553f;
+}
+[data-theme='ember'][data-scheme='light'] {
+  --bg: #f6f2ec;
+  --bg-raised: #fcfaf7;
+  --surface: #fdfbf8;
+  --surface-hover: #f0e9e0;
+  --surface-active: #e6ddd1;
+  --border: #e3d9cc;
+  --border-strong: #c3b4a1;
+  --fg: #241d16;
+  --fg-muted: #6c5f51;
+  --accent: #d4570b;
+  --accent-fg: #fffaf5;
+  --primary: var(--accent);
+  --primary-fg: var(--accent-fg);
+  --primary-hover: color-mix(in srgb, var(--accent) 85%, var(--fg));
+  --success: #4d7c2f;
+  --warning: #a16207;
+  --danger: #b91c1c;
+  --cap: #fdfbf8;
+  --cap-mod: #efe8de;
+  --cap-edge: #d9cdbd;
+  --cap-fg: #241d16;
+  --travel-0: #65a30d;
+  --travel-1: #d4a017;
+  --travel-2: #e07020;
+  --travel-3: #c62f2f;
+}
+
+/* High contrast: strong edges and text for bright rooms and tired eyes. */
+[data-theme='contrast'][data-scheme='dark'] {
+  --bg: hsl(0 0% 0%);
+  --bg-raised: hsl(0 0% 3%);
+  --surface: hsl(0 0% 3%);
+  --surface-hover: hsl(0 0% 14%);
+  --surface-active: hsl(0 0% 22%);
+  --border: hsl(0 0% 58%);
+  --border-strong: hsl(0 0% 88%);
+  --fg: hsl(0 0% 100%);
+  --fg-muted: hsl(0 0% 82%);
+  --accent: hsl(52 100% 55%);
+  --accent-fg: hsl(0 0% 0%);
+  --primary: hsl(0 0% 100%);
+  --primary-fg: hsl(0 0% 0%);
+  --primary-hover: hsl(52 100% 55%);
+  --success: hsl(130 75% 60%);
+  --warning: hsl(40 100% 60%);
+  --danger: hsl(0 100% 72%);
+  --cap: hsl(0 0% 9%);
+  --cap-mod: hsl(0 0% 4%);
+  --cap-edge: hsl(0 0% 62%);
+  --cap-fg: hsl(0 0% 100%);
+  --travel-0: hsl(130 75% 60%);
+  --travel-1: hsl(52 100% 55%);
+  --travel-2: hsl(28 100% 58%);
+  --travel-3: hsl(350 100% 66%);
+}
+[data-theme='contrast'][data-scheme='light'] {
+  --bg: hsl(0 0% 100%);
+  --bg-raised: hsl(0 0% 100%);
+  --surface: hsl(0 0% 100%);
+  --surface-hover: hsl(0 0% 91%);
+  --surface-active: hsl(0 0% 84%);
+  --border: hsl(0 0% 32%);
+  --border-strong: hsl(0 0% 0%);
+  --fg: hsl(0 0% 0%);
+  --fg-muted: hsl(0 0% 20%);
+  --accent: hsl(224 100% 40%);
+  --accent-fg: hsl(0 0% 100%);
+  --primary: hsl(0 0% 0%);
+  --primary-fg: hsl(0 0% 100%);
+  --primary-hover: hsl(224 100% 40%);
+  --success: hsl(135 80% 24%);
+  --warning: hsl(30 100% 30%);
+  --danger: hsl(0 85% 40%);
+  --cap: hsl(0 0% 100%);
+  --cap-mod: hsl(0 0% 91%);
+  --cap-edge: hsl(0 0% 25%);
+  --cap-fg: hsl(0 0% 0%);
+  --travel-0: hsl(135 80% 30%);
+  --travel-1: hsl(45 100% 36%);
+  --travel-2: hsl(25 100% 42%);
+  --travel-3: hsl(350 85% 42%);
+}
+
+:root {
+  font-family: var(--font-sans);
+  font-size: var(--font-size);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   color: var(--fg);
   background: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 * {
@@ -44,34 +373,62 @@ body {
   min-height: 100vh;
 }
 
+::selection {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion='full']) *,
+  :root:not([data-motion='full']) *::before,
+  :root:not([data-motion='full']) *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+[data-motion='reduce'] *,
+[data-motion='reduce'] *::before,
+[data-motion='reduce'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
 h1,
 h2,
 h3 {
   margin: 0;
   font-weight: 600;
-  letter-spacing: -0.01em;
 }
 h1 {
-  font-size: 20px;
+  font-size: 24px;
+  line-height: 32px;
+  letter-spacing: -0.04em;
 }
 h2 {
   font-size: 16px;
+  line-height: 24px;
+  letter-spacing: -0.02em;
 }
 h3 {
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
   color: var(--fg-muted);
 }
 
 a {
   color: var(--accent);
+  text-underline-offset: 3px;
 }
 
 code,
+kbd,
 .mono {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 0.86em;
 }
 
 .muted {
@@ -82,22 +439,27 @@ code,
 .panel {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 24px 28px 48px;
+  gap: var(--gap);
+  padding: var(--panel-py) var(--panel-px) 64px;
   max-width: 1280px;
 }
 .panel > header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: var(--gap);
+  min-height: calc(var(--control-h) + 8px);
+  padding-bottom: var(--gap);
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
 }
 
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
+  padding: var(--card-pad);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -113,92 +475,174 @@ code,
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--fg-muted);
 }
 
 input[type='text'],
 input[type='number'],
+input[type='search'],
 select,
 textarea {
   font: inherit;
+  font-weight: 400;
+  line-height: 20px;
   color: var(--fg);
   background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 6px 8px;
+  padding: calc((var(--control-h) - 22px) / 2) 10px;
+  transition:
+    border-color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
+}
+input[type='text']:hover,
+input[type='number']:hover,
+input[type='search']:hover,
+select:hover,
+textarea:hover {
+  border-color: var(--border-strong);
+}
+/* WebKitGTK (the Linux desktop app) draws large native spin buttons that crowd the narrow travel
+   fields; arrow keys still step the value. */
+input[type='number'] {
+  appearance: textfield;
+}
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  /* The build drops -webkit-appearance (unprefixed is "widely available"), but WebKitGTK only
+     honours it on these pseudo-elements; display: none survives minification and works there. */
+  display: none;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--fg-muted);
+  opacity: 0.7;
+}
+:focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 2px;
 }
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible,
-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--border-strong);
+  box-shadow: var(--focus-ring);
 }
-input[type='range'] {
+input[type='range'],
+input[type='checkbox'],
+input[type='radio'] {
   accent-color: var(--accent);
 }
 
 .btn {
   font: inherit;
+  font-weight: 500;
+  line-height: 20px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 7px 14px;
+  padding: calc((var(--control-h) - 22px) / 2) 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  background: var(--surface-hover);
+  background: var(--surface);
   color: var(--fg);
+  white-space: nowrap;
+  text-decoration: none;
   cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+.btn.small,
+.btn.compact {
+  --control-h: var(--control-h-sm);
+  padding-inline: 10px;
+  font-size: 13px;
+}
+.btn.icon {
+  padding-inline: calc((var(--control-h) - 18px) / 2);
 }
 .btn:hover:not(:disabled) {
-  border-color: var(--fg-muted);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+.btn:active:not(:disabled) {
+  background: var(--surface-active);
 }
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg);
-  font-weight: 600;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-fg);
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 .btn.danger {
   color: var(--danger);
+}
+.btn.danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+}
+.btn svg {
+  flex: none;
 }
 
 /* Segmented control: <div class="seg"><button aria-pressed="true">…</button>…</div> */
 .seg {
   display: inline-flex;
-  padding: 3px;
+  padding: 2px;
   gap: 2px;
-  background: var(--bg-raised);
+  background: var(--surface-hover);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
 .seg button {
   font: inherit;
-  padding: 5px 12px;
+  font-weight: 500;
+  line-height: 20px;
+  padding: calc((var(--control-h) - 26px) / 2) 12px;
   border: 0;
-  border-radius: 4px;
+  border-radius: calc(var(--radius-sm) - 2px);
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+.seg button:hover:not(:disabled) {
+  color: var(--fg);
 }
 .seg button[aria-pressed='true'] {
-  background: var(--surface-hover);
+  background: var(--control-active);
   color: var(--fg);
+  box-shadow:
+    0 0 0 1px var(--border),
+    var(--shadow-sm);
 }
 
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
+  padding: 0 8px;
+  min-height: 20px;
   border-radius: 999px;
   border: 1px solid var(--border);
+  background: var(--surface-hover);
   font-size: 12px;
+  font-weight: 500;
   color: var(--fg-muted);
 }

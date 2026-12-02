@@ -3,19 +3,25 @@
   import Keyboard from '../components/Keyboard.svelte';
   import ProfileBar from '../components/he/ProfileBar.svelte';
   import TravelControls from '../components/he/TravelControls.svelte';
+  import type { LiveReading } from '../components/he/TravelTrack.svelte';
   import { legends } from '../components/he/legends.svelte';
+  import { TravelPoller } from '../components/he/poller';
+  import { presetPatch, type TravelPreset } from '../components/he/presets';
   import {
     ADVANCED_LABEL,
+    MODE_LABEL,
     MODE_SHORT,
     USE_GLOBAL,
+    depthColor,
     globalSetting,
-    mm,
+    isRapid,
     overridesGlobal,
     planKeyWrites,
     pressPatch,
     summarize,
     type TravelPatch,
   } from '../components/he/travel';
+  import { toDisplayText } from '../components/he/vertical';
   import { keyId, type LayoutKey } from '../device/layout';
   import {
     AdvancedMode,
@@ -26,6 +32,7 @@
     type MatrixPos,
     type ResolvedKeyConfig,
   } from '../protocol/analog';
+  import { appearance, formatTravel } from '../state/appearance.svelte';
   import { keyboard } from '../state/keyboard.svelte';
   import { profiles } from '../state/profiles.svelte';
 
@@ -40,6 +47,7 @@
   });
 
   const profile = $derived(profiles.current);
+  const profileName = $derived(profile?.name || `Profile ${profiles.editing + 1}`);
   const modes = $derived(
     keyboard.continuousRapidTrigger
       ? [BasicMode.Regular, BasicMode.Rapid, BasicMode.RapidContinuous]
@@ -59,6 +67,7 @@
   });
   const overriddenCount = $derived(editable.filter((k) => overridesGlobal(stored(k)!)).length);
   const advancedCount = $derived(definition.keys.length - editable.length);
+  const scope = $derived(summary && summary.count > 0 ? 'keys' : 'global');
 
   /** Keys in an advanced mode are edited on the Advanced keys page; never let them into the selection. */
   function setSelection(ids: Iterable<string>) {
@@ -98,6 +107,48 @@
     });
   }
 
+  function applyPreset(p: TravelPreset): Promise<unknown> {
+    return scope === 'global'
+      ? changeGlobal(`Applying “${p.name}” to all keys`, presetPatch(p, 'global'))
+      : changeKeys(`Applying “${p.name}”`, presetPatch(p, 'keys'));
+  }
+
+  // ---- live travel of the one selected key ----
+
+  const liveKey = $derived(selectedKeys.length === 1 ? selectedKeys[0] : undefined);
+  let live = $state<LiveReading | null>(null);
+  let liveError = $state<string | null>(null);
+
+  $effect(() => {
+    const key = liveKey;
+    live = null;
+    liveError = null;
+    if (!key) return;
+    const poller = new TravelPoller(analog, {
+      keys: [{ row: key.row, col: key.col }],
+      focus: () => null,
+      // One key needs no faster than the display refresh; the rest of the time the transport is free for edits.
+      minSweepMs: 16,
+      onSample: (_, reading) => {
+        if (live?.travel !== reading.travel || live.pressed !== reading.pressed)
+          live = { travel: reading.travel, pressed: reading.pressed };
+      },
+      onError: (error) => {
+        live = null;
+        liveError = error instanceof Error ? error.message : String(error);
+      },
+    });
+    // The poller itself pauses while the tab is hidden; leaving the page or the key stops it.
+    poller.start();
+    return () => poller.stop();
+  });
+
+  const liveStatus = $derived(
+    liveError ? `Live view stopped: ${liveError}` : selectedKeys.length !== 1 ? 'Select one key to see it live' : undefined,
+  );
+
+  // ---- board ----
+
   const quick = $derived([
     { label: 'All', ids: () => editable.map(keyId) },
     { label: 'WASD', ids: () => legends.wasd(), needsLegends: true },
@@ -107,15 +158,30 @@
 
   function keyClass(key: LayoutKey): string {
     const s = stored(key);
-    if (!s) return '';
-    if (s.advanced !== AdvancedMode.None) return 'he-adv';
-    return overridesGlobal(s) ? 'he-own' : 'he-global';
+    const classes = [];
+    if (s) classes.push(s.advanced !== AdvancedMode.None ? 'he-adv' : overridesGlobal(s) ? 'he-own' : 'he-global');
+    if (live?.pressed && liveKey === key) classes.push('pressed');
+    return classes.join(' ');
   }
 
+  /**
+   * Keys with their own setting are washed in the shallow→deep ramp colour of their actuation point and filled
+   * from the top down to that depth, so shallow and deep keys read apart at a glance.
+   */
   function depthStyle(key: LayoutKey): string | undefined {
+    const s = stored(key);
     const r = resolved.get(keyId(key));
-    return r ? `--act: ${r.actuation / FULL_TRAVEL}` : undefined;
+    if (!s || !r || s.advanced !== AdvancedMode.None || !overridesGlobal(s)) return undefined;
+    const color = depthColor(r.actuation);
+    const depth = `max(${(r.actuation / FULL_TRAVEL) * 100}%, 3px)`;
+    const fill = `color-mix(in oklab, ${color} 34%, transparent)`;
+    const wash = `color-mix(in oklab, ${color} 12%, transparent)`;
+    const base = key.color !== '#cccccc' ? 'var(--cap-mod)' : 'var(--cap)';
+    const gradient = `linear-gradient(to bottom, ${fill} 0 ${depth}, ${color} ${depth} calc(${depth} + 1.5px), ${wash} calc(${depth} + 1.5px))`;
+    return `--cap-fill: ${gradient}, ${base}; --depth-color: ${color}`;
   }
+
+  const LEGEND_STOPS = [0, 1, 2, 3].map((i) => `var(--travel-${i})`).join(', ');
 </script>
 
 <section class="panel">
@@ -133,8 +199,7 @@
   {:else}
     <div class="card board-card">
       <div class="toolbar">
-        <div class="row">
-          <span class="select-label">Select</span>
+        <div class="quick" role="group" aria-label="Select keys">
           {#each quick as q (q.label)}
             <button
               type="button"
@@ -148,98 +213,124 @@
           <button type="button" class="btn small" disabled={selected.size === 0} onclick={() => (selected = new Set())}>None</button>
         </div>
         <div class="key-legend" aria-label="Legend">
-          <span><i class="sw global"></i>Global setting</span>
-          <span><i class="sw own"></i>Own setting · {overriddenCount}</span>
+          <span class="ramp-item">
+            <span class="ramp-end mono">{toDisplayText(1, appearance.travelUnit)}</span>
+            <i class="ramp" style:background="linear-gradient(to right, {LEGEND_STOPS})"></i>
+            <span class="ramp-end mono">{toDisplayText(FULL_TRAVEL, appearance.travelUnit)}</span>
+            <span>Own actuation, shallow → deep · {overriddenCount}</span>
+          </span>
+          <span><i class="sw global"></i>Global {formatTravel(global.actuation)}</span>
           {#if advancedCount}<span><i class="sw adv"></i><a href="#/advanced">Advanced keys</a> · {advancedCount}</span>{/if}
         </div>
       </div>
       <div class="board">
-        <Keyboard {definition} mode="multi" bind:selected onselectionchange={(s) => setSelection(s)} {keyClass} keyStyle={depthStyle}>
+        <Keyboard
+          {definition}
+          mode="multi"
+          bind:selected
+          onselectionchange={(s) => setSelection(s)}
+          {keyClass}
+          keyStyle={depthStyle}
+          keycodeOf={(k) => legends.codes.get(keyId(k))}
+        >
           {#snippet keycap(key)}
             {@const s = stored(key)}
             {@const r = resolved.get(keyId(key))}
             <span class="legend">{legends.label(key)}</span>
             {#if s && s.advanced !== AdvancedMode.None}
-              <span class="adv-tag">{ADVANCED_LABEL[s.advanced as AdvancedMode]}</span>
+              <span class="meta"><span class="adv-tag">{ADVANCED_LABEL[s.advanced as AdvancedMode]}</span></span>
             {:else if r}
-              <span class="val">{mm(r.actuation)}</span>
-              {#if MODE_SHORT[r.mode]}
-                <span class="mode-tag" class:crt={r.mode === BasicMode.RapidContinuous} class:inherited={s?.mode === BasicMode.Global}>
-                  {MODE_SHORT[r.mode]}
-                </span>
-              {/if}
-              <span class="depth" aria-hidden="true"></span>
+              <span class="meta">
+                <span class="val">{toDisplayText(r.actuation, appearance.travelUnit)}</span>
+                {#if MODE_SHORT[r.mode]}
+                  <span class="mode-tag" class:crt={r.mode === BasicMode.RapidContinuous} class:inherited={s?.mode === BasicMode.Global}>
+                    {MODE_SHORT[r.mode]}
+                  </span>
+                {/if}
+              </span>
+            {/if}
+          {/snippet}
+          {#snippet tooltip(key)}
+            {@const s = stored(key)}
+            {@const r = resolved.get(keyId(key))}
+            <strong>{legends.label(key) || `Key ${keyId(key)}`}</strong>
+            {#if s && s.advanced !== AdvancedMode.None}
+              <div>{ADVANCED_LABEL[s.advanced as AdvancedMode]}: edit on the Advanced keys page</div>
+            {:else if s && r}
+              <div>
+                {MODE_LABEL[r.mode]} · actuates at {formatTravel(r.actuation)}{#if isRapid(r.mode)}
+                  · RT {formatTravel(r.rtPress)}{r.rtRelease === r.rtPress ? '' : ` / ${formatTravel(r.rtRelease)}`}{/if}
+              </div>
+              <div class="muted">{overridesGlobal(s) ? 'Own setting' : 'Follows the global setting'}</div>
             {/if}
           {/snippet}
         </Keyboard>
       </div>
       <p class="hint muted">
-        Click a key, drag across keys, Ctrl-click to toggle, Shift-click to add. Changes are saved to the keyboard as you make them.
+        Click a key or drag across keys; drag from empty space to box-select. Ctrl-click toggles, Shift-click adds. Changes are saved to the
+        keyboard as you make them.
       </p>
     </div>
 
-    <div class="editors">
-      <div class="card">
-        <div class="card-head">
-          <h2>Global</h2>
-          <span class="muted">Every key without its own setting in “{profile.name || `Profile ${profiles.editing + 1}`}”</span>
-        </div>
-        <TravelControls
-          {modes}
-          mode={global.mode}
-          actuation={global.actuation}
-          rtPress={global.rtPress}
-          rtRelease={global.rtRelease}
-          linked={global.linked}
-          onmode={(m) => changeGlobal('Setting global mode', { mode: m })}
-          onactuation={(v) => changeGlobal('Setting global actuation', { actuation: v })}
-          onpress={(v) => changeGlobal('Setting global sensitivity', pressPatch('global', v, global.linked))}
-          onrelease={(v) => changeGlobal('Setting global release sensitivity', { rtRelease: v })}
-          onlink={() => changeGlobal('Linking release sensitivity', { rtRelease: 0 })}
-        />
-      </div>
-
-      <div class="card">
-        {#if summary.count === 0}
-          <div class="card-head"><h2>Selected keys</h2></div>
-          <div class="empty">
-            <p>
-              Select keys on the board to give them their own actuation point or rapid trigger, for example a light WASD with continuous
-              rapid trigger and a deeper, safer Esc.
+    <div class="card editor">
+      <div class="scope" class:keys={scope === 'keys'}>
+        <div class="scope-main">
+          <span class="eyebrow">Editing</span>
+          {#if scope === 'global'}
+            <h2>All keys <span class="badge">Global</span></h2>
+            <p class="muted">
+              Every key without its own setting in “{profileName}”{overriddenCount ? `; ${overriddenCount} keys have their own` : ''}.
+              Select keys on the board to give them their own.
             </p>
-            <div class="row">
-              <button type="button" class="btn" disabled={legends.codes.size === 0} onclick={() => setSelection(legends.wasd())}>
-                Select WASD
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={overriddenCount === 0}
-                onclick={() => setSelection(editable.filter((k) => overridesGlobal(stored(k)!)).map(keyId))}
-              >
-                Select customised keys
-              </button>
-            </div>
-          </div>
-        {:else}
-          <div class="card-head">
-            <h2>{summary.count} {summary.count === 1 ? 'key' : 'keys'}</h2>
-            <span class="muted">
+          {:else}
+            <h2>{summary.count} {summary.count === 1 ? 'key' : 'keys'} <span class="badge own">Per key</span></h2>
+            <p class="muted">
               {summary.overridden === 0
-                ? 'following the global setting'
+                ? 'Following the global setting until you change something here.'
                 : summary.overridden === summary.count
-                  ? 'with their own setting'
-                  : `${summary.overridden} with their own setting`}
-            </span>
+                  ? `${summary.count === 1 ? 'Has its' : 'All have their'} own setting.`
+                  : `${summary.overridden} of them ${summary.overridden === 1 ? 'has its' : 'have their'} own setting.`}
+            </p>
+          {/if}
+        </div>
+        <div class="scope-actions">
+          {#if scope === 'keys'}
             <button
               type="button"
-              class="btn small reset"
+              class="btn small"
               disabled={summary.overridden === 0}
+              title="Remove these keys' own settings so they follow the global setting"
               onclick={() => changeKeys('Restoring global setting', USE_GLOBAL)}
             >
-              Use global
+              Reset to global
             </button>
-          </div>
+            <button type="button" class="btn small" onclick={() => (selected = new Set())}>← Back to all keys</button>
+          {:else}
+            <button type="button" class="btn small" disabled={legends.codes.size === 0} onclick={() => setSelection(legends.wasd())}>
+              Select WASD
+            </button>
+          {/if}
+        </div>
+      </div>
+
+      {#key `${profiles.editing}:${scope === 'global' ? 'global' : selectedKeys.map(keyId).join('|')}`}
+        {#if scope === 'global'}
+          <TravelControls
+            {modes}
+            mode={global.mode}
+            actuation={global.actuation}
+            rtPress={global.rtPress}
+            rtRelease={global.rtRelease}
+            linked={global.linked}
+            {liveStatus}
+            onmode={(m) => changeGlobal('Setting global mode', { mode: m })}
+            onactuation={(v) => changeGlobal('Setting global actuation', { actuation: v })}
+            onpress={(v) => changeGlobal('Setting global sensitivity', pressPatch('global', v, global.linked))}
+            onrelease={(v) => changeGlobal('Setting global release sensitivity', { rtRelease: v })}
+            onlink={() => changeGlobal('Linking release sensitivity', { rtRelease: 0 })}
+            onpreset={applyPreset}
+          />
+        {:else}
           <TravelControls
             {modes}
             mode={summary.mode}
@@ -248,14 +339,17 @@
             rtRelease={summary.rtRelease}
             linked={summary.linked}
             inherits={summary.inherits}
+            {live}
+            {liveStatus}
             onmode={(m) => changeKeys('Setting key mode', { mode: m })}
             onactuation={(v) => changeKeys('Setting actuation', { actuation: v })}
             onpress={(v) => changeKeys('Setting sensitivity', pressPatch('keys', v, summary.linked))}
             onrelease={(v) => changeKeys('Setting release sensitivity', { rtRelease: v })}
             onlink={() => changeKeys('Linking release sensitivity', (r) => ({ rtRelease: r.rtPress }))}
+            onpreset={applyPreset}
           />
         {/if}
-      </div>
+      {/key}
     </div>
   {/if}
 </section>
@@ -275,9 +369,10 @@
     gap: 12px;
     flex-wrap: wrap;
   }
-  .select-label {
-    font-size: 12px;
-    color: var(--fg-muted);
+  .quick {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
   }
   .btn.small {
     padding: 4px 10px;
@@ -285,7 +380,8 @@
   }
   .key-legend {
     display: flex;
-    gap: 14px;
+    flex-wrap: wrap;
+    gap: 6px 16px;
     font-size: 12px;
     color: var(--fg-muted);
   }
@@ -294,19 +390,20 @@
     align-items: center;
     gap: 6px;
   }
+  .ramp {
+    width: 64px;
+    height: 8px;
+    border-radius: 2px;
+  }
+  .ramp-end {
+    font-size: 10px;
+  }
   .sw {
     width: 12px;
     height: 12px;
     border-radius: 3px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--cap-edge, var(--border));
     background: var(--cap);
-  }
-  .sw.global {
-    border-color: var(--fg-muted);
-  }
-  .sw.own {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 22%, var(--cap));
   }
   .sw.adv {
     background: repeating-linear-gradient(135deg, var(--cap-mod) 0 3px, color-mix(in srgb, var(--warning) 30%, var(--cap-mod)) 3px 5px);
@@ -319,7 +416,7 @@
     font-size: 12px;
   }
 
-  /* Keycap content (rendered inside Keyboard's buttons). */
+  /* Keycap content (rendered inside Keyboard's buttons): legend top-left, values along the bottom. */
   .legend {
     font-size: 10px;
     color: var(--fg-muted);
@@ -328,9 +425,14 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
   .val {
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
-    font-size: 12px;
+    font-family: var(--font-mono);
+    font-size: 11px;
     font-variant-numeric: tabular-nums;
     color: var(--fg-muted);
   }
@@ -339,9 +441,9 @@
     font-size: 9px;
     font-weight: 600;
     letter-spacing: 0.04em;
-    padding: 0 4px;
+    padding: 0 3px;
     border-radius: 3px;
-    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    background: var(--accent-soft);
     color: var(--accent);
   }
   .mode-tag.crt {
@@ -351,71 +453,77 @@
   .mode-tag.inherited {
     background: transparent;
     color: var(--fg-muted);
-    opacity: 0.75;
   }
   .adv-tag {
     background: color-mix(in srgb, var(--warning) 20%, transparent);
     color: var(--warning);
   }
-  /* Actuation depth gauge on the cap's right edge. */
-  .depth {
-    position: absolute;
-    right: 4px;
-    top: 6px;
-    bottom: 8px;
-    width: 2px;
-    border-radius: 1px;
-    background: linear-gradient(
-      to bottom,
-      color-mix(in srgb, var(--fg-muted) 55%, transparent) 0 calc(var(--act) * 100%),
-      color-mix(in srgb, var(--fg-muted) 14%, transparent) calc(var(--act) * 100%)
-    );
-  }
-  .board :global(.key.he-own .depth) {
-    background: linear-gradient(
-      to bottom,
-      var(--accent) 0 calc(var(--act) * 100%),
-      color-mix(in srgb, var(--accent) 20%, transparent) calc(var(--act) * 100%)
-    );
-  }
   .board :global(.key.he-own) {
-    --cap-fill: color-mix(in srgb, var(--accent) 16%, var(--cap));
-    --cap-border: color-mix(in srgb, var(--accent) 55%, var(--border));
+    --cap-border: color-mix(in oklab, var(--depth-color) 60%, var(--cap-edge, var(--border)));
   }
   .board :global(.key.he-own .val) {
     color: var(--fg);
+    font-weight: 600;
   }
   .board :global(.key.he-adv) {
     --cap-fill: repeating-linear-gradient(135deg, var(--cap-mod) 0 5px, color-mix(in srgb, var(--warning) 12%, var(--cap-mod)) 5px 8px);
     cursor: not-allowed;
   }
 
-  .editors {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
-    gap: 16px;
-    align-items: start;
+  .editor {
+    container: editor / inline-size;
+    gap: 20px;
   }
-  .card-head {
+  .scope {
     display: flex;
-    align-items: baseline;
-    gap: 10px;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
     flex-wrap: wrap;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
   }
-  .card-head .muted {
-    font-size: 12px;
-  }
-  .card-head .reset {
-    margin-left: auto;
-  }
-  .empty {
+  .scope-main {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 2px;
+    min-width: 0;
+  }
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
     color: var(--fg-muted);
   }
-  .empty p {
-    margin: 0;
-    max-width: 52ch;
+  .scope h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 18px;
+  }
+  .badge {
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0;
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+  }
+  .badge.own {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .scope p {
+    margin: 2px 0 0;
+    font-size: 12px;
+    max-width: 70ch;
+  }
+  .scope-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
   }
 </style>

@@ -23,6 +23,7 @@ Keyboards get added as I start using them. One with its own protocol gets its ow
 **Keychron Hall-effect boards**
 
 - Three HE profiles; per key or globally: Regular, Rapid Trigger or Continuous RT (patched firmware), actuation point (0.1-3.9 mm), separate press and release sensitivity.
+- Actuation and rapid trigger are set on vertical travel sliders that move like the switch does (top = rest, bottom = bottomed out), next to a switch diagram; with one key selected, its live position shows on the slider. Presets (built-in and your own) apply in one click.
 - Advanced keys: Dynamic Keystroke (DKS, up to four keycodes on four travel events), toggle keys, snap tap / SOCD pairs with all six resolution modes, analog gamepad keys (XInput or DirectInput) with a response curve editor.
 - Live key travel heatmap and a per-key travel graph showing the actuation and rapid trigger points.
 - Guided calibration.
@@ -36,11 +37,18 @@ Keyboards get added as I start using them. One with its own protocol gets its ow
 - Macros with key presses, text and delays.
 - Lighting controls built from the keyboard's own VIA lighting menu.
 
+**Everywhere**
+
+- Select keys by clicking, dragging, box selection, or by pressing them on the keyboard itself.
+- Appearance is yours to set: a Vercel/Geist theme by default (light, dark or following the OS), more presets, accent colour, font, density, corner radius, keycap style, mm or % travel units, motion. Export and import it as JSON.
+
 | Live travel                                                 | Advanced keys                                        |
 | ----------------------------------------------------------- | ---------------------------------------------------- |
 | ![Live travel](docs/screenshots/live-travel.png)            | ![Advanced keys](docs/screenshots/advanced-keys.png) |
 | **Split VIA keyboard with encoders**                        | **Lighting**                                         |
 | ![Split keyboard keymap](docs/screenshots/keymap-split.png) | ![Lighting](docs/screenshots/lighting.png)           |
+| **Appearance**                                              |                                                      |
+| ![Appearance settings](docs/screenshots/appearance.png)     |                                                      |
 
 Every page works against a simulated keyboard too: open the app with `?demo` (a Keychron K2 HE) or `?demo=via` (a split VIA keyboard), or click **Try the demo keyboard**.
 

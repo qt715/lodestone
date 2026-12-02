@@ -225,7 +225,7 @@
     white-space: nowrap;
   }
   .val {
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
     color: var(--fg);
@@ -238,7 +238,7 @@
     --cap-border: var(--success);
     box-shadow:
       inset 0 0 0 1px var(--success),
-      inset 0 -3px 0 rgb(0 0 0 / 0.25);
+      var(--cap-shadow);
   }
   .scale {
     display: flex;

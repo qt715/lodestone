@@ -1,10 +1,62 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="vercel" data-scheme="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Lodestone</title>
+    <script>
+      // Apply the saved appearance before first paint so the page never flashes the wrong theme.
+      // Mirrors parseAppearance + rootState in src/lib/state/appearance.ts (appearance.test.ts checks they agree).
+      (function () {
+        var choices = {
+          theme: ['vercel', 'midnight', 'ember', 'contrast'],
+          mode: ['system', 'light', 'dark'],
+          font: ['geist', 'system', 'mono'],
+          density: ['comfortable', 'compact'],
+          radius: ['default', 'sharp', 'round'],
+          keycap: ['sculpted', 'flat'],
+          travelUnit: ['mm', 'percent'],
+          motion: ['system', 'reduce', 'full'],
+          sidebar: ['icons', 'labels', 'rail'],
+        };
+        var s = {};
+        try {
+          s = JSON.parse(localStorage.getItem('lodestone.appearance') || '{}') || {};
+        } catch (e) {}
+        var pick = function (key) {
+          return choices[key].indexOf(s[key]) >= 0 ? s[key] : choices[key][0];
+        };
+        var root = document.documentElement;
+        var mode = pick('mode');
+        var dark = mode === 'system' ? !window.matchMedia || matchMedia('(prefers-color-scheme: dark)').matches : mode === 'dark';
+        root.dataset.theme = pick('theme');
+        root.dataset.scheme = dark ? 'dark' : 'light';
+        ['font', 'density', 'radius', 'keycap', 'motion', 'sidebar'].forEach(function (key) {
+          root.dataset[key] = pick(key);
+        });
+        var accent = typeof s.accent === 'string' && /^#[0-9a-f]{6}$/i.test(s.accent) ? s.accent.toLowerCase() : null;
+        if (accent) {
+          var lin = function (i) {
+            var c = parseInt(accent.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+            return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+          };
+          var l = 0.2126 * lin(0) + 0.7152 * lin(1) + 0.0722 * lin(2);
+          root.style.setProperty('--accent', accent);
+          root.style.setProperty('--accent-fg', 1.005 / (l + 0.05) >= 3 ? '#fafafa' : '#0a0a0a');
+        }
+      })();
+    </script>
+    <style>
+      /* Until app.css loads (Vite dev injects it from JS), paint the scheme's system canvas rather than white. */
+      html {
+        color-scheme: light;
+        background: Canvas;
+      }
+      html[data-scheme='dark'] {
+        color-scheme: dark;
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>

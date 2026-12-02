@@ -9,7 +9,9 @@ import { chromium } from 'playwright';
 const [url, out, width = '1440', height = '1000'] = process.argv.slice(2);
 if (!url || !out) throw new Error('usage: bun scripts/shot.ts <url> <out.png> [width] [height]');
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+// COLOR_SCHEME=dark|light emulates the OS setting (the default theme follows it).
+const colorScheme = process.env.COLOR_SCHEME === 'dark' ? 'dark' : process.env.COLOR_SCHEME === 'light' ? 'light' : undefined;
+const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) }, colorScheme });
 const errors: string[] = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));

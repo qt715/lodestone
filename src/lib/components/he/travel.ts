@@ -175,6 +175,30 @@ export function globalSetting(profile: Profile): GlobalSetting {
 
 export const clampUnits = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, Math.round(v)));
 
+export interface TravelThresholds {
+  /** Regular mode: the key releases once it rises above this (0.1 mm). */
+  release: number;
+  /** Rapid trigger: back above this depth the key leaves rapid trigger and needs the actuation point again. */
+  reset?: number;
+  /** Rapid trigger: re-presses happen from this depth down (the actuation point; the top dead zone for continuous). */
+  rapidFrom?: number;
+  /** Continuous RT: the band at the top that always releases (0..topDeadZone). */
+  topDeadZone?: number;
+  /** Rapid trigger: releases are ignored below this depth so a bottomed-out key does not chatter. */
+  bottomDeadZone?: number;
+}
+
+/** Where the firmware's trigger state machine (see TriggerModel) changes state for a key's settings, for drawing. */
+export function thresholds(mode: BasicMode | undefined, actuation: number): TravelThresholds {
+  const release = Math.max(0, actuation - REGULAR_HYSTERESIS);
+  if (mode === undefined || !isRapid(mode)) return { release };
+  if (mode === BasicMode.RapidContinuous) {
+    const top = Math.min(CONTINUOUS_TOP_DEAD_ZONE, release);
+    return { release, reset: top, rapidFrom: top, topDeadZone: top, bottomDeadZone: BOTTOM_DEAD_ZONE };
+  }
+  return { release, reset: release, rapidFrom: actuation, bottomDeadZone: BOTTOM_DEAD_ZONE };
+}
+
 /** Cut a profile name to the bytes SET_PROFILE_NAME accepts without splitting a UTF-8 sequence. */
 export function clampName(name: string, maxBytes = PROFILE_NAME_MAX_WRITE): string {
   const enc = new TextEncoder();
@@ -325,4 +349,11 @@ export function travelFill(travel: number): string | undefined {
   const between = Math.round((t - i) * 100);
   const strength = Math.round(30 + 70 * Math.min(1, travel / 8));
   return `color-mix(in oklab, color-mix(in oklab, var(--travel-${i + 1}) ${between}%, var(--travel-${i})) ${strength}%, var(--cap))`;
+}
+
+/** The --travel-0..3 ramp colour for a depth (0.1 mm), shallow (0) to deep (FULL_TRAVEL). */
+export function depthColor(travel: number): string {
+  const t = (Math.min(FULL_TRAVEL, Math.max(0, travel)) / FULL_TRAVEL) * 3;
+  const i = Math.min(2, Math.floor(t));
+  return `color-mix(in oklab, var(--travel-${i + 1}) ${Math.round((t - i) * 100)}%, var(--travel-${i}))`;
 }

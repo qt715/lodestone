@@ -14,7 +14,7 @@ server.on('exit', (code) => ready.reject(new Error(`vite preview exited with ${c
 await ready.promise;
 
 const cases: [demo: string, pages: string[]][] = [
-  ['demo', ['performance', 'advanced', 'live', 'calibration', 'keymap', 'macros', 'lighting', 'settings']],
+  ['demo', ['performance', 'advanced', 'live', 'calibration', 'keymap', 'macros', 'lighting', 'settings', 'appearance']],
   ['demo=via', ['keymap', 'macros', 'lighting', 'settings']],
 ];
 

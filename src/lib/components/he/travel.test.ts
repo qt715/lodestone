@@ -11,6 +11,7 @@ import {
   planKeyWrites,
   pressPatch,
   summarize,
+  thresholds,
   type TravelWrite,
 } from './travel';
 
@@ -129,6 +130,23 @@ describe('release linking', () => {
     const g = globalSetting(profile({ mode: BasicMode.Rapid, actuation: 20, rtPress: 6, rtRelease: 0 }));
     expect(g).toMatchObject({ rtRelease: 6, linked: true });
     expect(globalSetting(profile({ mode: BasicMode.Rapid, actuation: 20, rtPress: 6, rtRelease: 2 })).linked).toBe(false);
+  });
+});
+
+describe('thresholds (for drawing)', () => {
+  test('regular releases 0.3 mm above the actuation point', () => {
+    expect(thresholds(BasicMode.Regular, 20)).toEqual({ release: 17 });
+    expect(thresholds(BasicMode.Regular, 2)).toEqual({ release: 0 });
+  });
+
+  test('rapid trigger re-presses from the actuation point and resets where a regular key would release', () => {
+    expect(thresholds(BasicMode.Rapid, 12)).toEqual({ release: 9, reset: 9, rapidFrom: 12, bottomDeadZone: 38 });
+  });
+
+  test('continuous rapid trigger runs until the 0.1 mm top dead zone', () => {
+    expect(thresholds(BasicMode.RapidContinuous, 12)).toMatchObject({ reset: 1, rapidFrom: 1, topDeadZone: 1 });
+    // Actuating within 0.3 mm leaves no room above for the dead zone: the firmware resets at the regular release point.
+    expect(thresholds(BasicMode.RapidContinuous, 3)).toMatchObject({ reset: 0, topDeadZone: 0 });
   });
 });
 

@@ -179,10 +179,11 @@
     min-width: 40px;
     padding: 3px 8px;
     text-align: center;
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    background: var(--cap);
-    box-shadow: inset 0 -2px 0 rgb(0 0 0 / 0.25);
+    border: 1px solid var(--cap-edge);
+    border-radius: var(--cap-radius);
+    background: var(--cap-sheen), var(--cap);
+    box-shadow: var(--cap-shadow);
+    color: var(--cap-fg);
     font-size: 12px;
   }
   .swap,

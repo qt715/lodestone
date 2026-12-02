@@ -76,7 +76,7 @@
   .swatch {
     width: 32px;
     min-height: 42px;
-    border: 1px solid rgb(255 255 255 / 18%);
+    border: 1px solid color-mix(in srgb, var(--fg) 18%, transparent);
     border-radius: var(--radius-sm);
   }
   .axes {
