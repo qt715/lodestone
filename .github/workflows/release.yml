@@ -1,0 +1,90 @@
+name: Release
+
+# Push a tag like v0.1.0 (matching the version in package.json, src-tauri/Cargo.toml and
+# tauri.conf.json) to build installers, the web app and firmware into a draft release.
+# workflow_dispatch builds everything as workflow artifacts without creating a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: Desktop (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-22.04, args: '' }
+          - { name: windows-x64, os: windows-latest, args: '' }
+          - { name: macos-arm64, os: macos-latest, args: '--target aarch64-apple-darwin' }
+          - { name: macos-x64, os: macos-latest, args: '--target x86_64-apple-darwin' }
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libhidapi-dev libudev-dev
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: bun install --frozen-lockfile
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: bun run tauri
+          args: ${{ matrix.args }}
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          releaseName: Lodestone ${{ github.ref_name }}
+          releaseDraft: true
+          uploadWorkflowArtifacts: true
+          workflowArtifactNamePattern: lodestone-[platform]-[arch]-[bundle]
+
+  web-and-firmware:
+    name: Web app and Keychron firmware
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cd dist && zip -qr ../lodestone-web-${{ github.ref_name }}.zip .
+      - run: firmware/keychron/build.sh prepare
+      - run: firmware/keychron/build.sh test
+      - name: Build firmware for every Hall-effect keyboard variant
+        run: |
+          mkdir firmware-out
+          qmk=firmware/keychron/.qmk
+          for dir in $qmk/keyboards/keychron/*_he/*/keymaps/keychron; do
+            board=${dir#$qmk/keyboards/}
+            board=${board%/keymaps/keychron}
+            keymap=keychron
+            [ -d "$qmk/keyboards/$board/keymaps/keychron_crt" ] && keymap=keychron_crt
+            firmware/keychron/build.sh build "$board:$keymap"
+          done
+          cp $qmk/.build/*.bin firmware-out/
+          cp firmware/keychron/flash.sh firmware-out/
+          cd firmware-out && zip -q ../lodestone-keychron-firmware-${{ github.ref_name }}.zip *
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-and-firmware
+          path: lodestone-*.zip
+      - if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Lodestone ${{ github.ref_name }}
+          draft: true
+          files: lodestone-*.zip

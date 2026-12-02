@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    name: Web app (lint, types, tests, build, browser smoke)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run check
+      - run: bun test
+      - run: bun run build
+      - run: bunx playwright install --with-deps chromium-headless-shell
+      - run: bun run smoke
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: dist
+          retention-days: 14
+
+  rust:
+    name: Rust (${{ matrix.crate }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [src-tauri, server]
+    steps:
+      - uses: actions/checkout@v7
+      - if: matrix.crate == 'src-tauri'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libhidapi-dev libudev-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.crate }}
+      # tauri::generate_context! embeds the frontend; an empty dist is enough to type-check.
+      - run: mkdir -p dist
+      - run: cargo fmt --check
+        working-directory: ${{ matrix.crate }}
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: ${{ matrix.crate }}
+      - run: cargo test --locked
+        working-directory: ${{ matrix.crate }}
+
+  desktop:
+    name: Desktop app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libhidapi-dev libudev-dev
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: bun install --frozen-lockfile
+      - run: bun run tauri build --no-bundle -- --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lodestone-${{ runner.os }}
+          path: |
+            src-tauri/target/release/lodestone
+            src-tauri/target/release/lodestone.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  firmware:
+    name: Keychron firmware patches
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: firmware/keychron/.qmk
+          key: qmk-${{ hashFiles('firmware/keychron/build.sh') }}
+      - name: Apply patches to Keychron/qmk_firmware
+        run: firmware/keychron/build.sh prepare
+      - name: Rapid trigger host test
+        run: firmware/keychron/build.sh test
+      - name: Build every Hall-effect keyboard family
+        run: |
+          for target in k2_he/ansi:keychron_crt k4_he/ansi:keychron k6_he/ansi:keychron k8_he/ansi:keychron \
+                        k10_he/ansi:keychron q0_he/encoder:keychron q1_he/ansi_encoder:keychron \
+                        q2_he/ansi_encoder:keychron q3_he/ansi_encoder:keychron q4_he/ansi:keychron \
+                        q5_he/ansi_encoder:keychron q6_he/ansi_encoder:keychron q12_he/ansi_encoder:keychron; do
+            echo "::group::$target"
+            firmware/keychron/build.sh build "keychron/$target"
+            echo "::endgroup::"
+          done
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

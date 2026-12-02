@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: qt715 <212748636+qt715@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 11:00:06 -0500
+Subject: [PATCH 2/5] analog_matrix: per-key continuous rapid trigger as stored
+ basic mode 3
+
+AMC_GET_VERSION reports extension flag 0x01 in byte 3. Global travel
+changes now rebuild the runtime key configs of the active profile.
+---
+ .../analog_matrix/action_rapid_trigger.c      | 27 +++++++------------
+ .../common/analog_matrix/analog_matrix.c      | 12 ++++++---
+ .../common/analog_matrix/analog_matrix_type.h |  5 ++++
+ .../keychron/common/analog_matrix/profile.c   |  4 ++-
+ .../k2_he/ansi/keymaps/keychron_crt/config.h  |  3 ---
+ .../k2_he/ansi/keymaps/keychron_crt/keymap.c  |  2 +-
+ 6 files changed, 26 insertions(+), 27 deletions(-)
+
+diff --git a/keyboards/keychron/common/analog_matrix/action_rapid_trigger.c b/keyboards/keychron/common/analog_matrix/action_rapid_trigger.c
+index df45785..6134401 100644
+--- a/keyboards/keychron/common/analog_matrix/action_rapid_trigger.c
++++ b/keyboards/keychron/common/analog_matrix/action_rapid_trigger.c
+@@ -16,32 +16,23 @@
+ 
+ #include "analog_matrix.h"
+ 
+-#ifdef ANALOG_MATRIX_CONTINUOUS_RAPID_TRIGGER
+-// Continuous rapid trigger: once a key actuates, rapid trigger stays armed until the key is
+-// back in this top dead zone (unit: 0.1mm) instead of ending once it rises above the actuation point.
+-#    ifndef CONTINUOUS_RAPID_TRIGGER_TOP_DEAD_ZONE
+-#        define CONTINUOUS_RAPID_TRIGGER_TOP_DEAD_ZONE 1
+-#    endif
++// Continuous rapid trigger (key->continuous): once a key actuates, rapid trigger stays armed until the key
++// is back in this top dead zone (unit: 0.1mm) instead of ending once it rises above the actuation point.
++#ifndef CONTINUOUS_RAPID_TRIGGER_TOP_DEAD_ZONE
++#    define CONTINUOUS_RAPID_TRIGGER_TOP_DEAD_ZONE 1
++#endif
+ 
+-// Capped at the stock deactuation point, so continuous mode only ever extends rapid trigger.
++// Continuous mode is capped at the stock deactuation point, so it only ever extends rapid trigger.
+ static inline uint8_t rapid_reset_pt(const analog_key_t *key) {
+     const uint8_t top = CONTINUOUS_RAPID_TRIGGER_TOP_DEAD_ZONE * TRAVEL_SCALE;
+-    return key->regular.deactn_pt < top ? key->regular.deactn_pt : top;
+-}
+-
+-// Re-press anywhere outside the top dead zone; callers have already ruled out travel <= reset point.
+-static inline uint8_t rapid_repress_min(const analog_key_t *key) {
+-    return 0;
+-}
+-#else
+-static inline uint8_t rapid_reset_pt(const analog_key_t *key) {
++    if (key->continuous && top < key->regular.deactn_pt) return top;
+     return key->regular.deactn_pt;
+ }
+ 
++// Continuous mode re-presses anywhere outside the top dead zone; callers have already ruled out travel <= reset point.
+ static inline uint8_t rapid_repress_min(const analog_key_t *key) {
+-    return key->regular.actn_pt;
++    return key->continuous ? 0 : key->regular.actn_pt;
+ }
+-#endif
+ 
+ bool rapid_trigger_action(analog_key_t *key) {
+     bool   changed          = false;
+diff --git a/keyboards/keychron/common/analog_matrix/analog_matrix.c b/keyboards/keychron/common/analog_matrix/analog_matrix.c
+index 9b24c4c..cf3de1b 100644
+--- a/keyboards/keychron/common/analog_matrix/analog_matrix.c
++++ b/keyboards/keychron/common/analog_matrix/analog_matrix.c
+@@ -101,6 +101,9 @@ enum {
+     AMC_GET_CALIBRATED_VALUE,
+ };
+ 
++// AMC_GET_VERSION reply byte 3: features beyond stock Keychron firmware
++#define AMC_EXT_CONTINUOUS_RAPID_TRIGGER (0x01 << 0)
++
+ extern const matrix_row_t analog_matrix_mask[];
+ extern const matrix_row_t okmc_matrix[MATRIX_ROWS];
+ extern matrix_row_t       virtual_matrix[MATRIX_ROWS];
+@@ -172,10 +175,9 @@ void update_key_config(uint8_t row, uint8_t col) {
+     p_key->c = col;
+ 
+     // Update basic mode
+-    if (p_key_cfg->mode == AKM_GLOBAL)
+-        p_key->mode = cur_prof->global.mode;
+-    else
+-        p_key->mode = p_key_cfg->mode;
++    uint8_t basic_mode = p_key_cfg->mode == AKM_GLOBAL ? cur_prof->global.mode : p_key_cfg->mode;
++    p_key->continuous  = basic_mode == AKM_BASIC_RAPID_CONTINUOUS;
++    p_key->mode        = p_key->continuous ? AKM_RAPID : basic_mode;
+ 
+     //  Override mode if advance mode setting exists
+     if (p_key_cfg->adv_mode != 0) {
+@@ -868,6 +870,8 @@ void analog_matrix_rx(uint8_t *data, uint8_t length) {
+     switch (cmd) {
+         case AMC_GET_VERSION:
+             data[2] = KC_ANALOG_MATRIX_VERSION & 0xFF;
++            // Extension flags; stock firmware echoes the request byte (0) here.
++            data[3] = AMC_EXT_CONTINUOUS_RAPID_TRIGGER;
+             break;
+ 
+         case AMC_GET_PROFILES_INFO:
+diff --git a/keyboards/keychron/common/analog_matrix/analog_matrix_type.h b/keyboards/keychron/common/analog_matrix/analog_matrix_type.h
+index e3212c0..305d7f2 100644
+--- a/keyboards/keychron/common/analog_matrix/analog_matrix_type.h
++++ b/keyboards/keychron/common/analog_matrix/analog_matrix_type.h
+@@ -31,6 +31,10 @@ enum {
+     AKM_TOGGLE,
+ };
+ 
++// Stored-only basic mode: the 2-bit analog_key_config_t.mode field leaves value 3 free.
++// It resolves to AKM_RAPID with analog_key_t.continuous set, because AKM_DKS shares the value 3 at runtime.
++#define AKM_BASIC_RAPID_CONTINUOUS 3
++
+ // Analog key state
+ enum {
+     AKS_REGULAR_RELEASED,
+@@ -71,6 +75,7 @@ typedef struct __attribute__((__packed__)){
+         uint8_t hold;
+     };
+     uint8_t rpd_trig_sen_rls;
++    bool    continuous;             // continuous rapid trigger (AKM_BASIC_RAPID_CONTINUOUS)
+ } analog_key_t;
+ // size of analog_key_t is 16 bytes
+ 
+diff --git a/keyboards/keychron/common/analog_matrix/profile.c b/keyboards/keychron/common/analog_matrix/profile.c
+index 1feff29..6e768b3 100644
+--- a/keyboards/keychron/common/analog_matrix/profile.c
++++ b/keyboards/keychron/common/analog_matrix/profile.c
+@@ -193,7 +193,7 @@ bool profile_set_traval(uint8_t prof_idx, uint8_t mode, uint8_t act_pt, uint8_t
+     analog_matrix_profile_t *prof = profile_get(prof_idx);
+ 
+     // Check validity
+-    if (prof_idx >= PROFILE_COUNT || mode > AKM_RAPID || act_pt < 0 || act_pt > 39 || (global && mode == AKM_GLOBAL)) return false;
++    if (prof_idx >= PROFILE_COUNT || mode > AKM_BASIC_RAPID_CONTINUOUS || act_pt < 0 || act_pt > 39 || (global && mode == AKM_GLOBAL)) return false;
+ 
+     if (global) {
+         prof->global.mode               = mode;
+@@ -201,6 +201,8 @@ bool profile_set_traval(uint8_t prof_idx, uint8_t mode, uint8_t act_pt, uint8_t
+         prof->global.rpd_trig_sen       = sens;
+         prof->global.rpd_trig_sen_deact = rls_sens;
+         memset(row, 0xFF, sizeof(row[0]) * MATRIX_ROWS);
++        // Keys that follow the global setting only pick it up when their runtime config is rebuilt.
++        if (prof_idx == profile_get_current_index()) update_travel_configs();
+     } else {
+         for (uint8_t r = 0; r < MATRIX_ROWS; r++)
+             for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+diff --git a/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/config.h b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/config.h
+index b55cd1b..a3150e8 100644
+--- a/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/config.h
++++ b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/config.h
+@@ -16,8 +16,5 @@
+ 
+ #pragma once
+ 
+-// Keys set to Rapid Trigger in Keychron Launcher keep rapid trigger armed until fully released.
+-#define ANALOG_MATRIX_CONTINUOUS_RAPID_TRIGGER
+-
+ // Stock v1.3.0 firmware exposes 8 VIA layers; keep the same count so its keymap restores 1:1.
+ #define DYNAMIC_KEYMAP_LAYER_COUNT 8
+diff --git a/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/keymap.c b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/keymap.c
+index aab308e..213934c 100644
+--- a/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/keymap.c
++++ b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/keymap.c
+@@ -14,5 +14,5 @@
+  * along with this program. If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
+-// Stock Keychron keymap; this keymap only adds continuous rapid trigger (see config.h).
++// Stock Keychron keymap; this keymap only raises the VIA layer count (see config.h).
+ #include "../keychron/keymap.c"

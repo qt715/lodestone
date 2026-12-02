@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: qt715 <212748636+qt715@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 10:44:39 -0500
+Subject: [PATCH 1/5] analog_matrix: optional continuous rapid trigger; K2 HE
+ ANSI keychron_crt keymap
+
+---
+ .../analog_matrix/action_rapid_trigger.c      | 35 ++++++++++++++++---
+ .../k2_he/ansi/keymaps/keychron_crt/config.h  | 23 ++++++++++++
+ .../k2_he/ansi/keymaps/keychron_crt/keymap.c  | 18 ++++++++++
+ .../k2_he/ansi/keymaps/keychron_crt/rules.mk  |  1 +
+ 4 files changed, 73 insertions(+), 4 deletions(-)
+ create mode 100644 keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/config.h
+ create mode 100644 keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/keymap.c
+ create mode 100644 keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/rules.mk
+
+diff --git a/keyboards/keychron/common/analog_matrix/action_rapid_trigger.c b/keyboards/keychron/common/analog_matrix/action_rapid_trigger.c
+index c7872e7..df45785 100644
+--- a/keyboards/keychron/common/analog_matrix/action_rapid_trigger.c
++++ b/keyboards/keychron/common/analog_matrix/action_rapid_trigger.c
+@@ -16,6 +16,33 @@
+ 
+ #include "analog_matrix.h"
+ 
++#ifdef ANALOG_MATRIX_CONTINUOUS_RAPID_TRIGGER
++// Continuous rapid trigger: once a key actuates, rapid trigger stays armed until the key is
++// back in this top dead zone (unit: 0.1mm) instead of ending once it rises above the actuation point.
++#    ifndef CONTINUOUS_RAPID_TRIGGER_TOP_DEAD_ZONE
++#        define CONTINUOUS_RAPID_TRIGGER_TOP_DEAD_ZONE 1
++#    endif
++
++// Capped at the stock deactuation point, so continuous mode only ever extends rapid trigger.
++static inline uint8_t rapid_reset_pt(const analog_key_t *key) {
++    const uint8_t top = CONTINUOUS_RAPID_TRIGGER_TOP_DEAD_ZONE * TRAVEL_SCALE;
++    return key->regular.deactn_pt < top ? key->regular.deactn_pt : top;
++}
++
++// Re-press anywhere outside the top dead zone; callers have already ruled out travel <= reset point.
++static inline uint8_t rapid_repress_min(const analog_key_t *key) {
++    return 0;
++}
++#else
++static inline uint8_t rapid_reset_pt(const analog_key_t *key) {
++    return key->regular.deactn_pt;
++}
++
++static inline uint8_t rapid_repress_min(const analog_key_t *key) {
++    return key->regular.actn_pt;
++}
++#endif
++
+ bool rapid_trigger_action(analog_key_t *key) {
+     bool   changed          = false;
+     int8_t update_rapid_pts = 0;
+@@ -33,7 +60,7 @@ bool rapid_trigger_action(analog_key_t *key) {
+ 
+         case AKS_REGULAR_PRESSED:
+             // Key releasing
+-            if (key->travel <= key->regular.deactn_pt) {
++            if (key->travel <= rapid_reset_pt(key)) {
+                 key->state = AKS_REGULAR_RELEASED;
+                 changed    = true;
+             } else if (key->travel <= key->rapid.deactn_pt && key->travel < BOTTOM_DEAD_ZONE * TRAVEL_SCALE - key->rpd_trig_sen_rls) {
+@@ -49,11 +76,11 @@ bool rapid_trigger_action(analog_key_t *key) {
+ 
+         case AKS_RAPID_RELEASED:
+             // Continue releasing
+-            if (key->travel <= key->regular.deactn_pt) {
++            if (key->travel <= rapid_reset_pt(key)) {
+                 key->state = AKS_REGULAR_RELEASED;
+             }
+             // Press again
+-            else if (key->travel >= key->rapid.actn_pt && key->travel >= key->regular.actn_pt) {
++            else if (key->travel >= key->rapid.actn_pt && key->travel >= rapid_repress_min(key)) {
+                 key->state       = AKS_RAPID_PRESSED;
+                 changed          = true;
+                 update_rapid_pts = 1;
+@@ -67,7 +94,7 @@ bool rapid_trigger_action(analog_key_t *key) {
+             if (key->travel > FULL_TRAVEL_UNIT * TRAVEL_SCALE) {
+                 break;
+             }
+-            if (key->travel <= key->regular.deactn_pt) {
++            if (key->travel <= rapid_reset_pt(key)) {
+                 key->state = AKS_REGULAR_RELEASED;
+                 changed    = true;
+             } else if (key->travel <= key->rapid.deactn_pt && key->travel < BOTTOM_DEAD_ZONE * TRAVEL_SCALE - key->rpd_trig_sen_rls) {
+diff --git a/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/config.h b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/config.h
+new file mode 100644
+index 0000000..b55cd1b
+--- /dev/null
++++ b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/config.h
+@@ -0,0 +1,23 @@
++/* Copyright 2024 ~ 2025 @ Keychron (https://www.keychron.com)
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++// Keys set to Rapid Trigger in Keychron Launcher keep rapid trigger armed until fully released.
++#define ANALOG_MATRIX_CONTINUOUS_RAPID_TRIGGER
++
++// Stock v1.3.0 firmware exposes 8 VIA layers; keep the same count so its keymap restores 1:1.
++#define DYNAMIC_KEYMAP_LAYER_COUNT 8
+diff --git a/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/keymap.c b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/keymap.c
+new file mode 100644
+index 0000000..aab308e
+--- /dev/null
++++ b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/keymap.c
+@@ -0,0 +1,18 @@
++/* Copyright 2024 ~ 2025 @ Keychron (https://www.keychron.com)
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++// Stock Keychron keymap; this keymap only adds continuous rapid trigger (see config.h).
++#include "../keychron/keymap.c"
+diff --git a/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/rules.mk b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/rules.mk
+new file mode 100644
+index 0000000..1e5b998
+--- /dev/null
++++ b/keyboards/keychron/k2_he/ansi/keymaps/keychron_crt/rules.mk
+@@ -0,0 +1 @@
++VIA_ENABLE = yes

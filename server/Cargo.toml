@@ -1,0 +1,12 @@
+[package]
+name = "webhid-serve"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/qt715/lodestone"
+edition = "2024"
+description = "Minimal static file server for self-hosting the Lodestone web build on a *.localhost name"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

@@ -1,0 +1,32 @@
+pkgname=lodestone
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='VIA keyboard configurator with Keychron Hall-effect controls'
+arch=('x86_64' 'aarch64')
+url='https://github.com/qt715/lodestone'
+license=('GPL-3.0-or-later')
+depends=('gtk3' 'webkit2gtk-4.1' 'hidapi')
+makedepends=('bun' 'rust' 'pkgconf')
+
+build() {
+  local checkout=${LODESTONE_SOURCE:-"$startdir/../.."}
+  cd -- "$checkout"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  bun install --frozen-lockfile
+  bun run tauri build --no-bundle -- --locked
+}
+
+package() {
+  local checkout=${LODESTONE_SOURCE:-"$startdir/../.."}
+  cd -- "$checkout"
+  install -Dm755 "$srcdir/target/release/lodestone" "$pkgdir/usr/bin/lodestone"
+  install -Dm644 packaging/linux/dev.qt715.lodestone.desktop "$pkgdir/usr/share/applications/dev.qt715.lodestone.desktop"
+  install -Dm644 packaging/linux/70-lodestone.rules "$pkgdir/usr/lib/udev/rules.d/70-lodestone.rules"
+  install -Dm644 packaging/lodestone.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.qt715.lodestone.svg"
+  local size
+  for size in 32 64 128; do
+    install -Dm644 "src-tauri/icons/${size}x${size}.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/dev.qt715.lodestone.png"
+  done
+  install -Dm644 src-tauri/icons/128x128@2x.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/dev.qt715.lodestone.png"
+}

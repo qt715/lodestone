@@ -1,0 +1,10 @@
+[Unit]
+Description=Lodestone web app on loopback port 80 (reachable as http://<anything>.localhost)
+
+[Service]
+# Port 80 needs: sudo setcap cap_net_bind_service=+ep %h/.local/bin/webhid-serve
+ExecStart=%h/.local/bin/webhid-serve %h/gh/lodestone/dist
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

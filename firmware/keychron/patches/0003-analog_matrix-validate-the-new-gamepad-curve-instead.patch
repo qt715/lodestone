@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: qt715 <212748636+qt715@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 11:24:23 -0500
+Subject: [PATCH 3/5] analog_matrix: validate the new gamepad curve instead of
+ the stored one
+
+---
+ .../keychron/common/analog_matrix/game_controller_common.c      | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/keyboards/keychron/common/analog_matrix/game_controller_common.c b/keyboards/keychron/common/analog_matrix/game_controller_common.c
+index 0c70fc7..5d675e6 100644
+--- a/keyboards/keychron/common/analog_matrix/game_controller_common.c
++++ b/keyboards/keychron/common/analog_matrix/game_controller_common.c
+@@ -63,7 +63,7 @@ bool game_controller_mode_set(uint8_t mode) {
+ }
+ 
+ bool game_controller_set_curve(point_t *pt) {
+-    if (curve[0].x > curve[1].x || curve[1].x > curve[2].x || curve[2].x > curve[3].x) return false;
++    if (pt[0].x > pt[1].x || pt[1].x > pt[2].x || pt[2].x > pt[3].x) return false;
+ 
+     memcpy(curve, pt, sizeof(curve));
+     if (curve[0].x != curve[1].x) slope[0] = (float)(curve[1].y - curve[0].y) / (curve[1].x - curve[0].x);

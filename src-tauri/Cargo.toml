@@ -1,0 +1,25 @@
+[package]
+name = "lodestone"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/qt715/lodestone"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["sync"] }
+
+# hidraw on Linux so each raw HID interface (usage page 0xFF60) is its own device node; the
+# libusb backend would detach the kernel driver and take the whole keyboard offline.
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6", default-features = false, features = ["linux-shared-hidraw"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+hidapi = "2.6"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

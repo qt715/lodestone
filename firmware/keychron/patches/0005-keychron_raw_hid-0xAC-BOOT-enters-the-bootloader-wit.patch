@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: qt715 <212748636+qt715@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 13:17:32 -0500
+Subject: [PATCH 5/5] keychron_raw_hid: 0xAC BOOT enters the bootloader without
+ bootmagic's EEPROM wipe
+
+---
+ keyboards/keychron/common/analog_matrix/analog_matrix.c | 4 +++-
+ keyboards/keychron/common/keychron_raw_hid.c            | 8 ++++++++
+ keyboards/keychron/common/keychron_raw_hid.h            | 5 ++++-
+ 3 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/keyboards/keychron/common/analog_matrix/analog_matrix.c b/keyboards/keychron/common/analog_matrix/analog_matrix.c
+index 5b5cd1c..c89c7f3 100644
+--- a/keyboards/keychron/common/analog_matrix/analog_matrix.c
++++ b/keyboards/keychron/common/analog_matrix/analog_matrix.c
+@@ -103,6 +103,8 @@ enum {
+ 
+ // AMC_GET_VERSION reply byte 3: features beyond stock Keychron firmware
+ #define AMC_EXT_CONTINUOUS_RAPID_TRIGGER (0x01 << 0)
++// KC_BOOTLOADER_JUMP (0xAC) is available; see keychron_raw_hid.h
++#define AMC_EXT_BOOTLOADER_JUMP (0x01 << 1)
+ 
+ extern const matrix_row_t analog_matrix_mask[];
+ extern const matrix_row_t okmc_matrix[MATRIX_ROWS];
+@@ -878,7 +880,7 @@ void analog_matrix_rx(uint8_t *data, uint8_t length) {
+         case AMC_GET_VERSION:
+             data[2] = KC_ANALOG_MATRIX_VERSION & 0xFF;
+             // Extension flags; stock firmware echoes the request byte (0) here.
+-            data[3] = AMC_EXT_CONTINUOUS_RAPID_TRIGGER;
++            data[3] = AMC_EXT_CONTINUOUS_RAPID_TRIGGER | AMC_EXT_BOOTLOADER_JUMP;
+             break;
+ 
+         case AMC_GET_PROFILES_INFO:
+diff --git a/keyboards/keychron/common/keychron_raw_hid.c b/keyboards/keychron/common/keychron_raw_hid.c
+index b3657af..df6355f 100644
+--- a/keyboards/keychron/common/keychron_raw_hid.c
++++ b/keyboards/keychron/common/keychron_raw_hid.c
+@@ -263,6 +263,14 @@ bool kc_raw_hid_rx(uint8_t src, uint8_t *data, uint8_t length) {
+             return true;
+ 
+ #    endif
++        case KC_BOOTLOADER_JUMP:
++            // Only over USB, and only with the magic so a stray report can't drop the keyboard into DFU.
++            if (src != RAW_HID_SRC_USB || memcmp(&data[1], "BOOT", 4) != 0) return false;
++            kc_raw_hid_send(src, data, length);
++            wait_ms(20); // let the acknowledgement leave before USB goes down
++            reset_keyboard();
++            return true;
++
+         default:
+             return false;
+     }
+diff --git a/keyboards/keychron/common/keychron_raw_hid.h b/keyboards/keychron/common/keychron_raw_hid.h
+index e10f659..bd6b4a0 100644
+--- a/keyboards/keychron/common/keychron_raw_hid.h
++++ b/keyboards/keychron/common/keychron_raw_hid.h
+@@ -29,7 +29,10 @@ enum {
+     KC_KEYCHRON_RGB         = 0xA8,
+     KC_ANALOG_MATRIX        = 0xA9,
+     KC_WIRELESS_DFU         = 0xAA,
+-    KC_FACTORY_TEST         = 0xAB
++    KC_FACTORY_TEST         = 0xAB,
++    // Not in stock Keychron firmware: [0xAC, 'B', 'O', 'O', 'T'] enters the STM32 bootloader.
++    // The Esc-on-plug route goes through bootmagic, which also wipes EEPROM (keymap, HE profiles).
++    KC_BOOTLOADER_JUMP      = 0xAC,
+ };
+ 
+ enum {

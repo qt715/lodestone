@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Lodestone
+Comment=Configure VIA-compatible keyboards
+Exec=lodestone
+Icon=dev.qt715.lodestone
+Terminal=false
+Categories=Settings;HardwareSettings;

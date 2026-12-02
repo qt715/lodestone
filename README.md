@@ -1,0 +1,102 @@
+# Lodestone
+
+[![CI](https://github.com/qt715/lodestone/actions/workflows/ci.yml/badge.svg)](https://github.com/qt715/lodestone/actions/workflows/ci.yml)
+
+Lodestone configures VIA-compatible keyboards. On Keychron Hall-effect (magnetic switch) boards it also covers what Keychron Launcher does: actuation points, rapid trigger, DKS, snap tap, gamepad keys, live key travel and calibration. With the small [firmware patch set](firmware/keychron/) in this repository it adds per-key **continuous rapid trigger**, which stock Keychron firmware doesn't have.
+
+It runs as a web app (Chrome, Edge, Helium and other Chromium browsers, through WebHID) or as a desktop app for Linux, Windows and macOS that talks to the keyboard directly.
+
+![Performance page: per-key actuation and rapid trigger](docs/screenshots/performance.png)
+
+## Features
+
+**Any VIA keyboard**
+
+- Keymap editor for every layer, with a searchable keycode picker (layer keys, mod-tap, media, mouse, lighting, macros), JSON export/import.
+- Rotary encoders (clockwise/counter-clockwise bindings), VIA layout options (split backspace, ISO enter, ...).
+- Split and ergonomic layouts with rotated key clusters.
+- Macros with key presses, text and delays.
+- Lighting controls built from the keyboard's own VIA lighting menu.
+- Unknown keyboards: import the keyboard's VIA definition JSON (the file you would load into usevia.app) once and Lodestone remembers it.
+
+**Keychron Hall-effect boards** (K2/K4/K6/K8/K10 HE, Q0-Q6/Q12 HE; definitions are bundled)
+
+- Three HE profiles; per key or globally: Regular, Rapid Trigger or Continuous RT (patched firmware), actuation point (0.1-3.9 mm), separate press and release sensitivity.
+- Advanced keys: Dynamic Keystroke (DKS, up to four keycodes on four travel events), toggle keys, snap tap / SOCD pairs with all six resolution modes, analog gamepad keys (XInput or DirectInput) with a response curve editor.
+- Live key travel heatmap and a per-key travel graph showing the actuation and rapid trigger points.
+- Guided calibration.
+- Keychron per-key RGB, mixed lighting regions, lock indicators, wireless sleep timers.
+
+| Live travel | Advanced keys |
+| --- | --- |
+| ![Live travel](docs/screenshots/live-travel.png) | ![Advanced keys](docs/screenshots/advanced-keys.png) |
+| **Split keyboard with encoders** | **Lighting** |
+| ![Split keyboard keymap](docs/screenshots/keymap-split.png) | ![Lighting](docs/screenshots/lighting.png) |
+
+Every page works against a simulated keyboard too: open the app with `?demo` (a Keychron K2 HE) or `?demo=via` (a split VIA keyboard), or click **Try the demo keyboard**.
+
+## Install
+
+### Desktop app
+
+Download an installer from [Releases](https://github.com/qt715/lodestone/releases) (Linux `.deb`/`.rpm`/AppImage, Windows, macOS).
+
+On **Arch Linux**, build the package from a checkout (Bun and Rust are pulled in as make dependencies):
+
+```sh
+cd packaging/arch && makepkg -si
+```
+
+**Linux permissions.** Keyboards are opened through `/dev/hidraw*`, which needs a udev rule. The Arch package installs it; otherwise:
+
+```sh
+sudo install -Dm644 packaging/linux/70-lodestone.rules /etc/udev/rules.d/70-lodestone.rules
+sudo udevadm control --reload-rules
+```
+
+Then replug the keyboard. The rule covers Keychron (`3434`) and QMK's default vendor ID (`feed`). If your keyboard uses another vendor ID (Lodestone shows it), add it to the rule's `idVendor` list. udev can't match the VIA usage page itself, and opening every hidraw device to your session would also expose security keys and other HID devices.
+
+### Web app
+
+Build it and serve `dist/` from any static host. WebHID needs a secure context: HTTPS, or any `localhost`/`*.localhost` address.
+
+```sh
+bun install && bun run build
+```
+
+`server/` holds a dependency-free static server for hosting it on loopback, e.g. at `http://lodestone.localhost`, with an example systemd user unit in `deploy/`. Binding port 80 needs `sudo setcap cap_net_bind_service=+ep <binary>` once.
+
+## Keychron firmware patches
+
+[`firmware/keychron/`](firmware/keychron/) is a patch series for [Keychron's QMK firmware](https://github.com/Keychron/qmk_firmware) (branch `2025q3`) with continuous rapid trigger, a USB "enter bootloader" command that keeps your settings, and fixes for calibration and the gamepad curve. Lodestone detects the patched firmware and enables the extra options; with stock firmware they stay hidden. See its README for building and flashing.
+
+## Development
+
+Requirements: [Bun](https://bun.sh) 1.4+, and for the desktop app Rust (stable) plus the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (on Linux: WebKitGTK 4.1, GTK 3, hidapi).
+
+```sh
+bun install
+bun run dev                    # web app on http://localhost:5173 (?demo for the simulated keyboard)
+bun run tauri dev              # desktop app
+bun run lint                   # prettier --check
+bun run check                  # svelte-check + tsc
+bun test                       # protocol, codec and layout tests
+bun run build && bun run smoke # browser smoke test of every page (needs `bunx playwright install chromium-headless-shell`)
+bun run tauri build            # desktop installers
+```
+
+How it fits together:
+
+- `src/lib/hid/`: transports. `backend.ts` is the interface; `webhid.ts` and `native.ts` (Tauri commands backed by `src-tauri/src/hid.rs`) implement it.
+- `src/lib/protocol/`: VIA (`via.ts`) and Keychron (`keychron.ts`, `analog.ts`, `rgb.ts`, `misc.ts`) commands. Byte layouts follow the QMK and Keychron firmware sources; `analog.test.ts` checks the HE profile codec against bytes produced by the firmware's own structs (`fixtures/profile-golden.c`).
+- `src/lib/mock/`: an in-memory firmware that answers the same commands; used by the tests and the demo keyboards.
+- `src/lib/device/`: VIA definition parsing (KLE layouts with rotation, encoders, layout options) and the bundled Keychron definitions (`bun scripts/gen-definitions.ts` regenerates the index after adding JSON files).
+- `src/lib/panels/`: one Svelte component per page.
+
+A keyboard that doesn't speak VIA (e.g. a proprietary protocol) would need its own protocol module and panels; the transport layer is shared.
+
+## License
+
+[GPL-3.0-or-later](LICENSE). The bundled keyboard definitions (`src/lib/device/definitions/keychron/`) come from Keychron's `qmk_firmware` and the keycode table is generated from QMK's keycode data; both are GPL-2.0-or-later. The firmware patches in `firmware/keychron/` are GPL-2.0-or-later like the firmware they modify.
+
+Lodestone is not affiliated with Keychron, QMK or VIA.

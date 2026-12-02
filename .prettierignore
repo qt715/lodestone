@@ -1,0 +1,9 @@
+dist
+node_modules
+src-tauri
+server
+firmware
+bun.lock
+src/lib/keycodes/generated.ts
+src/lib/device/definitions
+src/lib/protocol/fixtures

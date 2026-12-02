@@ -1,0 +1,29 @@
+name: Keyboard support
+description: A keyboard that doesn't connect, draws wrong, or needs a bundled definition
+labels: [keyboard support]
+body:
+  - type: input
+    id: keyboard
+    attributes:
+      label: Keyboard model
+    validations: { required: true }
+  - type: input
+    id: usb
+    attributes:
+      label: USB vendor:product ID
+      description: e.g. 3434:0e20 (Linux `lsusb`, or the ID Lodestone shows when it asks for a definition)
+    validations: { required: true }
+  - type: dropdown
+    id: firmware
+    attributes:
+      label: Firmware
+      options: [QMK with VIA, Keychron stock (QMK/VIA), Vial, Other / proprietary, Don't know]
+    validations: { required: true }
+  - type: input
+    id: definition
+    attributes:
+      label: Link to the keyboard's VIA definition JSON, if you have one
+  - type: textarea
+    id: what
+    attributes:
+      label: What goes wrong?
