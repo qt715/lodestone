@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Lodestone
-Comment=Configure VIA-compatible keyboards
+Comment=Configure Keychron Hall-effect and VIA keyboards
 Exec=lodestone
 Icon=dev.qt715.lodestone
 Terminal=false

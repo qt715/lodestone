@@ -26,7 +26,7 @@
   <div class="card">
     <div class="brand">
       <h1>Lodestone</h1>
-      <span class="muted">Configurator for VIA keyboards and Keychron Hall-effect boards</span>
+      <span class="muted">A WebHID frontend for the keyboards I use. Speaks VIA too.</span>
     </div>
 
     {#if keyboard.needsDefinition}

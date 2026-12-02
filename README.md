@@ -2,24 +2,25 @@
 
 [![CI](https://github.com/qt715/lodestone/actions/workflows/ci.yml/badge.svg)](https://github.com/qt715/lodestone/actions/workflows/ci.yml)
 
-Lodestone configures VIA-compatible keyboards. On Keychron Hall-effect (magnetic switch) boards it also covers what Keychron Launcher does: actuation points, rapid trigger, DKS, snap tap, gamepad keys, live key travel and calibration. With the small [firmware patch set](firmware/keychron/) in this repository it adds per-key **continuous rapid trigger**, which stock Keychron firmware doesn't have.
+My WebHID frontend for the keyboards I use. It talks to each keyboard's own protocol from the browser (WebHID) or as a desktop app, and since my boards run QMK, it happens to speak VIA too, so most VIA keyboards work as well.
 
-It runs as a web app (Chrome, Edge, Helium and other Chromium browsers, through WebHID) or as a desktop app for Linux, Windows and macOS that talks to the keyboard directly.
+Right now that means Keychron Hall-effect (magnetic switch) boards: everything Keychron Launcher does (actuation points, rapid trigger, DKS, snap tap, gamepad keys, live key travel, calibration) plus per-key **continuous rapid trigger**, which needs the small [firmware patch set](firmware/keychron/) in this repository.
 
 ![Performance page: per-key actuation and rapid trigger](docs/screenshots/performance.png)
 
-## Features
+## Keyboards
 
-**Any VIA keyboard**
+| Keyboard                                                 | Support                                                                                                                    |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Keychron K2 HE (ANSI)                                    | Everything, including the patched firmware. My daily driver, tested on hardware.                                           |
+| Other Keychron HE boards (K4/K6/K8/K10 HE, Q0-Q6/Q12 HE) | Same firmware and protocol, layouts bundled. Not tried on hardware.                                                        |
+| Anything that speaks VIA                                 | Keymap, encoders, layout options, macros, lighting. Import the keyboard's VIA definition JSON once and Lodestone keeps it. |
 
-- Keymap editor for every layer, with a searchable keycode picker (layer keys, mod-tap, media, mouse, lighting, macros), JSON export/import.
-- Rotary encoders (clockwise/counter-clockwise bindings), VIA layout options (split backspace, ISO enter, ...).
-- Split and ergonomic layouts with rotated key clusters.
-- Macros with key presses, text and delays.
-- Lighting controls built from the keyboard's own VIA lighting menu.
-- Unknown keyboards: import the keyboard's VIA definition JSON (the file you would load into usevia.app) once and Lodestone remembers it.
+Keyboards get added as I start using them. One with its own protocol gets its own protocol module (`src/lib/protocol/`) on top of the shared HID layer.
 
-**Keychron Hall-effect boards** (K2/K4/K6/K8/K10 HE, Q0-Q6/Q12 HE; definitions are bundled)
+## What it does
+
+**Keychron Hall-effect boards**
 
 - Three HE profiles; per key or globally: Regular, Rapid Trigger or Continuous RT (patched firmware), actuation point (0.1-3.9 mm), separate press and release sensitivity.
 - Advanced keys: Dynamic Keystroke (DKS, up to four keycodes on four travel events), toggle keys, snap tap / SOCD pairs with all six resolution modes, analog gamepad keys (XInput or DirectInput) with a response curve editor.
@@ -27,15 +28,33 @@ It runs as a web app (Chrome, Edge, Helium and other Chromium browsers, through 
 - Guided calibration.
 - Keychron per-key RGB, mixed lighting regions, lock indicators, wireless sleep timers.
 
+**VIA, on any keyboard**
+
+- Keymap editor for every layer, with a searchable keycode picker (layer keys, mod-tap, media, mouse, lighting, macros), JSON export/import.
+- Rotary encoders (clockwise/counter-clockwise bindings), VIA layout options (split backspace, ISO enter, ...).
+- Split and ergonomic layouts with rotated key clusters.
+- Macros with key presses, text and delays.
+- Lighting controls built from the keyboard's own VIA lighting menu.
+
 | Live travel                                                 | Advanced keys                                        |
 | ----------------------------------------------------------- | ---------------------------------------------------- |
 | ![Live travel](docs/screenshots/live-travel.png)            | ![Advanced keys](docs/screenshots/advanced-keys.png) |
-| **Split keyboard with encoders**                            | **Lighting**                                         |
+| **Split VIA keyboard with encoders**                        | **Lighting**                                         |
 | ![Split keyboard keymap](docs/screenshots/keymap-split.png) | ![Lighting](docs/screenshots/lighting.png)           |
 
 Every page works against a simulated keyboard too: open the app with `?demo` (a Keychron K2 HE) or `?demo=via` (a split VIA keyboard), or click **Try the demo keyboard**.
 
-## Install
+## Use it
+
+### In the browser
+
+Build it and serve `dist/` from any static host. WebHID needs a secure context: HTTPS, or any `localhost`/`*.localhost` address.
+
+```sh
+bun install && bun run build
+```
+
+`server/` holds a dependency-free static server for hosting it on loopback, e.g. at `http://lodestone.localhost`, with an example systemd user unit in `deploy/`. Binding port 80 needs `sudo setcap cap_net_bind_service=+ep <binary>` once.
 
 ### Desktop app
 
@@ -55,16 +74,6 @@ sudo udevadm control --reload-rules
 ```
 
 Then replug the keyboard. The rule covers Keychron (`3434`) and QMK's default vendor ID (`feed`). If your keyboard uses another vendor ID (Lodestone shows it), add it to the rule's `idVendor` list. udev can't match the VIA usage page itself, and opening every hidraw device to your session would also expose security keys and other HID devices.
-
-### Web app
-
-Build it and serve `dist/` from any static host. WebHID needs a secure context: HTTPS, or any `localhost`/`*.localhost` address.
-
-```sh
-bun install && bun run build
-```
-
-`server/` holds a dependency-free static server for hosting it on loopback, e.g. at `http://lodestone.localhost`, with an example systemd user unit in `deploy/`. Binding port 80 needs `sudo setcap cap_net_bind_service=+ep <binary>` once.
 
 ## Keychron firmware patches
 

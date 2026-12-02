@@ -1,4 +1,4 @@
-//! Serves the built configurator (`dist/`) on loopback port 80 so it is reachable as
+//! Serves the built web app (`dist/`) on loopback port 80 so it is reachable as
 //! http://webhid.localhost. Browsers treat *.localhost as a secure context, which WebHID requires,
 //! so plain HTTP is enough.
 //!

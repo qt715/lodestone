@@ -1,7 +1,7 @@
 pkgname=lodestone
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='VIA keyboard configurator with Keychron Hall-effect controls'
+pkgdesc='WebHID frontend for Keychron Hall-effect keyboards, with VIA support (desktop app)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/qt715/lodestone'
 license=('GPL-3.0-or-later')

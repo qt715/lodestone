@@ -33,7 +33,7 @@
     "@tauri-apps/api": "^2.13.0"
   },
   "license": "GPL-3.0-or-later",
-  "description": "Configurator for VIA keyboards and Keychron Hall-effect boards",
+  "description": "WebHID frontend for the keyboards I use (Keychron Hall-effect boards), with VIA support",
   "repository": {
     "type": "git",
     "url": "https://github.com/qt715/lodestone"

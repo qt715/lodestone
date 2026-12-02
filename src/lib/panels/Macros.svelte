@@ -367,7 +367,7 @@
           {/if}
           <p class="muted hint">Text uses US ASCII. To hold a modifier across actions, add Key down and a matching Key up.</p>
           <p class="muted hint" id="macro-delay-limit">
-            Each delay is limited to 10,000 ms (10 seconds). While waiting, the keyboard cannot scan keys or reply to the configurator.
+            Each delay is limited to 10,000 ms (10 seconds). While waiting, the keyboard cannot scan keys or reply to Lodestone.
           </p>
         </div>
       </div>
