@@ -1,5 +1,5 @@
 [Unit]
-Description=Lodestone web app on loopback port 80 (reachable as http://<anything>.localhost)
+Description=Lodestone web app on loopback port 80 (http://webhid.localhost only)
 
 [Service]
 # Port 80 needs: sudo setcap cap_net_bind_service=+ep %h/.local/bin/webhid-serve

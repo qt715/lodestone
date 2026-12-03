@@ -1,6 +1,9 @@
-//! Serves the built web app (`dist/`) on loopback port 80 so it is reachable as
-//! http://webhid.localhost. Browsers treat *.localhost as a secure context, which WebHID requires,
-//! so plain HTTP is enough.
+//! Serves the built web app (`dist/`) on loopback port 80 as http://webhid.localhost. Browsers
+//! treat *.localhost as a secure context, which WebHID requires, so plain HTTP is enough.
+//!
+//! Every *.localhost name resolves to loopback, so port 80 receives requests meant for other local
+//! sites too (e.g. a browser trying http:// first for a service that only listens on 443). Those are
+//! refused by Host header instead of being answered with this app.
 //!
 //! Standard library only: this binary carries `cap_net_bind_service` (set once with sudo), and
 //! `setcap` is lost whenever the file is rewritten, so it should rarely need rebuilding. Front-end
@@ -12,14 +15,26 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs, thread};
 
-const USAGE: &str =
-    "usage: webhid-serve <root-dir> [listen-addr ...]   (default 127.0.0.1:80 [::1]:80)";
+const USAGE: &str = "usage: webhid-serve <root-dir> [--host NAME] [listen-addr ...]   (default host webhid.localhost, addrs 127.0.0.1:80 [::1]:80)";
+const DEFAULT_HOST: &str = "webhid.localhost";
 
 fn main() {
     let mut args = env::args().skip(1);
     let root = args.next().unwrap_or_else(|| exit(USAGE));
     let root = fs::canonicalize(&root).unwrap_or_else(|e| exit(&format!("{root}: {e}")));
-    let mut addrs: Vec<String> = args.collect();
+    let mut host = DEFAULT_HOST.to_string();
+    let mut addrs: Vec<String> = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--host" {
+            host = args
+                .next()
+                .unwrap_or_else(|| exit(USAGE))
+                .to_ascii_lowercase();
+        } else {
+            addrs.push(arg);
+        }
+    }
+    let host: &'static str = host.leak();
     if addrs.is_empty() {
         // *.localhost resolves to ::1 first in Chromium, so both loopback families are needed.
         addrs = vec!["127.0.0.1:80".into(), "[::1]:80".into()];
@@ -29,13 +44,13 @@ fn main() {
     for addr in addrs {
         let listener =
             TcpListener::bind(&addr).unwrap_or_else(|e| exit(&format!("bind {addr}: {e}")));
-        eprintln!("serving {} on http://{addr}", root.display());
+        eprintln!("serving {} as http://{host} on {addr}", root.display());
         let root = root.clone();
         handles.push(thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let root = root.clone();
                 thread::spawn(move || {
-                    if let Err(e) = handle(stream, &root) {
+                    if let Err(e) = handle(stream, &root, host) {
                         eprintln!("request failed: {e}");
                     }
                 });
@@ -52,7 +67,7 @@ fn exit(msg: &str) -> ! {
     std::process::exit(2)
 }
 
-fn handle(stream: TcpStream, root: &Path) -> std::io::Result<()> {
+fn handle(stream: TcpStream, root: &Path, host: &str) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut out = stream;
@@ -64,19 +79,35 @@ fn handle(stream: TcpStream, root: &Path) -> std::io::Result<()> {
         let mut parts = line.split_whitespace();
         let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
         let mut keep_alive = parts.next() == Some("HTTP/1.1");
-        // Drain headers; only Connection matters here.
+        let mut request_host = None;
+        // Drain headers; only Connection and Host matter here.
         loop {
             let mut h = String::new();
             if reader.read_line(&mut h)? == 0 || h.trim().is_empty() {
                 break;
             }
-            if let Some((name, value)) = h.split_once(':')
-                && name.eq_ignore_ascii_case("connection")
-            {
-                keep_alive = !value.trim().eq_ignore_ascii_case("close");
+            if let Some((name, value)) = h.split_once(':') {
+                if name.eq_ignore_ascii_case("connection") {
+                    keep_alive = !value.trim().eq_ignore_ascii_case("close");
+                } else if name.eq_ignore_ascii_case("host") {
+                    request_host = Some(value.trim().to_string());
+                }
             }
         }
 
+        if !host_matches(request_host.as_deref(), host) {
+            let body = format!("this server only answers http://{host}\n");
+            respond(
+                &mut out,
+                421,
+                "text/plain; charset=utf-8",
+                body.as_bytes(),
+                method == "HEAD",
+                false,
+                "no-store",
+            )?;
+            return Ok(());
+        }
         if method != "GET" && method != "HEAD" {
             respond(
                 &mut out,
@@ -122,6 +153,19 @@ fn handle(stream: TcpStream, root: &Path) -> std::io::Result<()> {
             return Ok(());
         }
     }
+}
+
+/// Whether a Host header names `expected`, ignoring case, a port and a trailing root dot.
+/// A missing header never matches: HTTP/1.1 requires it, and guessing would reopen the catch-all.
+fn host_matches(header: Option<&str>, expected: &str) -> bool {
+    let Some(header) = header else { return false };
+    let name = match header.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => header,
+    };
+    name.strip_suffix('.')
+        .unwrap_or(name)
+        .eq_ignore_ascii_case(expected)
 }
 
 /// Map a request target to a file under `root`, refusing anything that escapes it.
@@ -190,6 +234,7 @@ fn respond(
     let reason = match status {
         200 => "OK",
         404 => "Not Found",
+        421 => "Misdirected Request",
         _ => "Method Not Allowed",
     };
     let mut msg = format!(
@@ -266,5 +311,33 @@ mod tests {
         assert_eq!(percent_decode("/a%2"), None);
         assert_eq!(percent_decode("/a%zz"), None);
         assert_eq!(percent_decode("/a%20b").as_deref(), Some("/a b"));
+    }
+
+    #[test]
+    fn answers_only_its_own_host_name() {
+        for ok in [
+            "webhid.localhost",
+            "WebHID.localhost",
+            "webhid.localhost:80",
+            "webhid.localhost.",
+            "webhid.localhost.:80",
+        ] {
+            assert!(host_matches(Some(ok), "webhid.localhost"), "{ok} refused");
+        }
+        for bad in [
+            "shrine.localhost",
+            "localhost",
+            "127.0.0.1",
+            "[::1]:80",
+            "x.webhid.localhost",
+            "webhid.localhost.evil",
+            "",
+        ] {
+            assert!(
+                !host_matches(Some(bad), "webhid.localhost"),
+                "{bad} accepted"
+            );
+        }
+        assert!(!host_matches(None, "webhid.localhost"));
     }
 }

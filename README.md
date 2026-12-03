@@ -62,7 +62,7 @@ Build it and serve `dist/` from any static host. WebHID needs a secure context: 
 bun install && bun run build
 ```
 
-`server/` holds a dependency-free static server for hosting it on loopback, e.g. at `http://lodestone.localhost`, with an example systemd user unit in `deploy/`. Binding port 80 needs `sudo setcap cap_net_bind_service=+ep <binary>` once.
+`server/` holds a dependency-free static server for hosting it on loopback at `http://webhid.localhost` (`--host` picks another name; requests for any other host get `421`), with an example systemd user unit in `deploy/`. Binding port 80 needs `sudo setcap cap_net_bind_service=+ep <binary>` once.
 
 ### Desktop app
 
