@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::CString,
-    sync::{mpsc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::Duration,
 };
@@ -11,6 +11,14 @@ use tauri::{App, AppHandle, Emitter, Manager, State};
 use tokio::sync::oneshot;
 
 const REPORT_SIZE: usize = 32;
+/// RongYuan settings reports: 64-byte feature reports with report ID 0.
+const FEATURE_SIZE: usize = 64;
+const VIA_USAGE: (u16, u16) = (0xff60, 0x61);
+/// RongYuan boards: settings on usage 2 of the vendor page, live travel input reports on usage 1.
+const ROYUAN_SETTINGS_USAGE: (u16, u16) = (0xffff, 0x02);
+const ROYUAN_STREAM_USAGE: (u16, u16) = (0xffff, 0x01);
+/// The vendor page is shared by unrelated devices, so only known RongYuan vendors are listed.
+const ROYUAN_VENDOR_IDS: [u16; 1] = [0x3151];
 const DISCONNECTED: &str = "hid://disconnected";
 const NOT_OPEN: &str = "keyboard is not open";
 
@@ -21,6 +29,8 @@ pub struct DeviceInfo {
     vendor_id: u16,
     product_id: u16,
     product_name: String,
+    /// "via" (raw HID output/input reports) or "royuan" (feature reports).
+    protocol: &'static str,
 }
 
 #[derive(Clone, Serialize)]
@@ -39,10 +49,19 @@ struct Reader {
     writes: mpsc::Sender<Write>,
 }
 
+/// An open RongYuan board. Feature reports are synchronous ioctls, so the handle is shared, not owned by a thread.
+struct Feature {
+    session: u64,
+    dev: Arc<Mutex<HidDevice>>,
+    /// Readers of the stream interface run until the session ends.
+    streaming: bool,
+}
+
 pub struct Registry {
     api: HidApi,
     devices: BTreeMap<String, DeviceInfo>,
     readers: HashMap<String, Reader>,
+    features: HashMap<String, Feature>,
     read_failures: HashSet<String>,
     next_session: u64,
 }
@@ -55,6 +74,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         devices: enumerate(&api),
         api,
         readers: HashMap::new(),
+        features: HashMap::new(),
         read_failures: HashSet::new(),
         next_session: 0,
     }));
@@ -70,14 +90,28 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
 fn enumerate(api: &HidApi) -> BTreeMap<String, DeviceInfo> {
     api.device_list()
-        .filter(|device| device.usage_page() == 0xff60 && device.usage() == 0x61)
         .filter_map(|device| {
+            let usage = (device.usage_page(), device.usage());
+            let protocol = if usage == VIA_USAGE {
+                "via"
+            } else if usage == ROYUAN_SETTINGS_USAGE
+                && ROYUAN_VENDOR_IDS.contains(&device.vendor_id())
+            {
+                "royuan"
+            } else {
+                return None;
+            };
             let id = device.path().to_str().ok()?.to_owned();
             let info = DeviceInfo {
                 id: id.clone(),
                 vendor_id: device.vendor_id(),
                 product_id: device.product_id(),
-                product_name: device.product_string().unwrap_or_default().to_owned(),
+                product_name: device
+                    .product_string()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                protocol,
             };
             Some((id, info))
         })
@@ -91,6 +125,7 @@ fn poll(app: &AppHandle) {
         api,
         devices,
         readers,
+        features,
         read_failures,
         ..
     } = &mut *registry;
@@ -101,6 +136,7 @@ fn poll(app: &AppHandle) {
     for (id, info) in devices.iter() {
         if next.get(id) != Some(info) {
             readers.remove(id);
+            features.remove(id);
             if !read_failures.remove(id) {
                 let _ = app.emit(DISCONNECTED, info);
             }
@@ -202,10 +238,11 @@ pub fn hid_list(state: State<'_, HidState>) -> Vec<DeviceInfo> {
 #[tauri::command]
 pub fn hid_open(app: AppHandle, state: State<'_, HidState>, id: String) -> Result<(), String> {
     let mut registry = state.lock().unwrap();
-    if !registry.devices.contains_key(&id) {
+    let Some(info) = registry.devices.get(&id) else {
         return Err("keyboard is no longer available".into());
-    }
-    if registry.readers.contains_key(&id) {
+    };
+    let royuan = info.protocol == "royuan";
+    if registry.readers.contains_key(&id) || registry.features.contains_key(&id) {
         return Err("keyboard is already open".into());
     }
     let path = CString::new(id.as_str()).map_err(|error| error.to_string())?;
@@ -215,15 +252,134 @@ pub fn hid_open(app: AppHandle, state: State<'_, HidState>, id: String) -> Resul
         .map_err(|error| open_error(&id, error))?;
     let session = registry.next_session;
     registry.next_session += 1;
+    registry.read_failures.remove(&id);
+    if royuan {
+        let dev = Arc::new(Mutex::new(device));
+        let feature = Feature {
+            session,
+            dev,
+            streaming: false,
+        };
+        registry.features.insert(id, feature);
+        return Ok(());
+    }
     let (writes, receiver) = mpsc::channel();
     let reader_id = id.clone();
     thread::Builder::new()
         .name(format!("hid:{id}"))
         .spawn(move || read_loop(app, reader_id, session, device, receiver))
         .map_err(|error| error.to_string())?;
-    registry.read_failures.remove(&id);
     registry.readers.insert(id, Reader { session, writes });
     Ok(())
+}
+
+fn feature_device(state: &State<'_, HidState>, id: &str) -> Result<Arc<Mutex<HidDevice>>, String> {
+    let registry = state.lock().unwrap();
+    Ok(registry.features.get(id).ok_or(NOT_OPEN)?.dev.clone())
+}
+
+#[tauri::command(async)]
+pub fn hid_send_feature(
+    state: State<'_, HidState>,
+    id: String,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    if bytes.len() != FEATURE_SIZE {
+        return Err(format!("feature report must be {FEATURE_SIZE} bytes"));
+    }
+    let dev = feature_device(&state, &id)?;
+    let mut packet = [0; FEATURE_SIZE + 1];
+    packet[1..].copy_from_slice(&bytes);
+    let result = dev.lock().unwrap().send_feature_report(&packet);
+    result.map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn hid_get_feature(state: State<'_, HidState>, id: String) -> Result<Vec<u8>, String> {
+    let dev = feature_device(&state, &id)?;
+    let mut packet = [0; FEATURE_SIZE + 1];
+    let size = dev
+        .lock()
+        .unwrap()
+        .get_feature_report(&mut packet)
+        .map_err(|error| error.to_string())?;
+    Ok(packet[..size].to_vec())
+}
+
+/// Start forwarding input reports from the board's stream interface (another USB interface of the same board,
+/// usage 0xFFFF:1) as `hid://input` events. Readers stop when the board is closed.
+#[tauri::command(async)]
+pub fn hid_listen(app: AppHandle, state: State<'_, HidState>, id: String) -> Result<(), String> {
+    let mut registry = state.lock().unwrap();
+    let (vendor, product) = {
+        let info = registry.devices.get(&id).ok_or(NOT_OPEN)?;
+        (info.vendor_id, info.product_id)
+    };
+    let session = match registry.features.get(&id) {
+        Some(feature) if feature.streaming => return Ok(()),
+        Some(feature) => feature.session,
+        None => return Err(NOT_OPEN.into()),
+    };
+    // hidapi lists one entry per top-level collection; an interface with several shares one path.
+    let mut paths: Vec<CString> = registry
+        .api
+        .device_list()
+        .filter(|d| {
+            (d.vendor_id(), d.product_id()) == (vendor, product)
+                && (d.usage_page(), d.usage()) == ROYUAN_STREAM_USAGE
+        })
+        .map(|d| d.path().to_owned())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    let mut opened = 0;
+    for path in paths {
+        let Ok(dev) = registry.api.open_path(&path) else {
+            continue;
+        };
+        let (app, id) = (app.clone(), id.clone());
+        thread::Builder::new()
+            .name(format!("hid-stream:{id}"))
+            .spawn(move || stream_loop(app, id, session, dev))
+            .map_err(|error| error.to_string())?;
+        opened += 1;
+    }
+    if opened == 0 {
+        return Err("the keyboard's travel interface could not be opened".into());
+    }
+    if let Some(feature) = registry.features.get_mut(&id) {
+        feature.streaming = true;
+    }
+    Ok(())
+}
+
+fn stream_loop(app: AppHandle, id: String, session: u64, dev: HidDevice) {
+    let state = app.state::<HidState>();
+    let mut bytes = [0; FEATURE_SIZE + 1];
+    loop {
+        // Short timeout so a closed board ends the thread promptly.
+        let Ok(size) = dev.read_timeout(&mut bytes, 50) else {
+            return;
+        };
+        let current = state
+            .lock()
+            .unwrap()
+            .features
+            .get(&id)
+            .is_some_and(|feature| feature.session == session);
+        if !current {
+            return;
+        }
+        if size > 0 {
+            let _ = app.emit(
+                "hid://input",
+                Report {
+                    id: &id,
+                    bytes: &bytes[..size],
+                },
+            );
+        }
+    }
 }
 
 #[tauri::command]
@@ -246,11 +402,15 @@ pub async fn hid_write(
 
 #[tauri::command]
 pub fn hid_close(state: State<'_, HidState>, id: String) {
-    state.lock().unwrap().readers.remove(&id);
+    let mut registry = state.lock().unwrap();
+    registry.readers.remove(&id);
+    registry.features.remove(&id);
 }
 
 pub fn close_readers(app: &AppHandle) {
     if let Some(state) = app.try_state::<HidState>() {
-        state.lock().unwrap().readers.clear();
+        let mut registry = state.lock().unwrap();
+        registry.readers.clear();
+        registry.features.clear();
     }
 }

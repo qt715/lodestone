@@ -144,7 +144,7 @@
           search = '';
         }}
       >
-        {item}
+        {item === 'Keychron' && keyboard.royuan ? 'Keyboard' : item}
       </button>
     {/each}
   </div>

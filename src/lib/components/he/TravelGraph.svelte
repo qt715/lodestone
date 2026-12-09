@@ -8,6 +8,8 @@
     /** Thresholds from TriggerModel, 0.1 mm. */
     press?: number;
     release?: number;
+    /** True when the transition from the previous sample crosses skipped stream reports. */
+    gap?: boolean;
   }
 </script>
 
@@ -139,13 +141,34 @@
       ctx.strokeStyle = palette.line;
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
+      let hasGaps = false;
       ctx.beginPath();
       for (let i = first; i < end; i++) {
         const s = samples[i];
-        if (i === first) ctx.moveTo(x(s.at), y(s.travel));
-        else ctx.lineTo(x(s.at), y(s.travel));
+        if (i === first || s.gap) {
+          if (i > first && s.gap) hasGaps = true;
+          ctx.moveTo(x(s.at), y(s.travel));
+        } else {
+          ctx.lineTo(x(s.at), y(s.travel));
+        }
       }
       ctx.stroke();
+
+      if (hasGaps) {
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.55;
+        ctx.beginPath();
+        for (let i = first + 1; i < end; i++) {
+          const s = samples[i];
+          if (!s.gap) continue;
+          ctx.moveTo(x(samples[i - 1].at), y(samples[i - 1].travel));
+          ctx.lineTo(x(s.at), y(s.travel));
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      }
       ctx.restore();
     };
     draw();

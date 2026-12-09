@@ -16,6 +16,9 @@ fn main() {
             hid::hid_list,
             hid::hid_open,
             hid::hid_write,
+            hid::hid_send_feature,
+            hid::hid_get_feature,
+            hid::hid_listen,
             hid::hid_close
         ])
         .run(tauri::generate_context!())

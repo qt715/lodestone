@@ -4,18 +4,27 @@
   import { isMatrixKey, keyId, selectLayout, type LayoutKey } from '../device/layout';
   import { hex, type Transport } from '../hid/transport';
   import { keycodeLabel, keycodeOptions, TRANSPARENT } from '../keycodes';
+  import type { KeymapApi } from '../protocol/keymap';
   import { FEATURE, getActiveLayers } from '../protocol/keychron';
+  import { ROYUAN_LAYER_NAMES, ROYUAN_LAYERS, RoyuanKeymap } from '../protocol/royuan-keymap';
   import { factoryLayer } from '../protocol/via-defaults';
   import { packLayoutOptions, unpackLayoutOptions, ViaApi } from '../protocol/via';
   import { keyboard } from '../state/keyboard.svelte';
   import { attempt, run } from '../state/toast.svelte';
 
   const macWinNames = ['Mac base', 'Mac Fn', 'Win base', 'Win Fn'];
-  const names = $derived(keyboard.keychron ? macWinNames : []);
+  const royuan = $derived(keyboard.royuan);
+  const names = $derived(royuan ? ROYUAN_LAYER_NAMES : keyboard.keychron ? macWinNames : []);
   const layerName = (index: number) => names[index] ?? `Layer ${index}`;
   const definition = $derived(keyboard.definition);
   const transport = $derived(keyboard.transport);
-  const controller = $derived(transport && definition ? new ViaApi(transport, definition.rows, definition.cols) : null);
+  // The RongYuan controller must not depend on `definition`: loading it publishes newly seen vendor keycodes there.
+  const royuanKeymap = $derived(royuan ? new RoyuanKeymap(royuan.api, royuan.model, royuan.keycodes, keyboard.royuanProfile) : null);
+  const via = $derived(!royuan && transport && definition ? new ViaApi(transport, definition.rows, definition.cols) : null);
+  const controller: KeymapApi | null = $derived(royuanKeymap ?? via);
+  const canReset = $derived(royuanKeymap ? royuanKeymap.canReset : !!via);
+  /** RongYuan boards store a subset of QMK keycodes, and Fn-layer slots cannot be disabled (empty falls through). */
+  const storable = $derived(royuan ? (code: number) => royuan.keycodes.toEntry(code, ROYUAN_LAYERS[layer]) !== undefined : undefined);
   const cells = $derived(definition ? definition.rows * definition.cols : 0);
   let layer = $state(0);
   let layerCount = $state(0);
@@ -59,7 +68,7 @@
     const first = displayed?.keys[0];
     selected = first ? new Set([keyId(first)]) : new Set();
   }
-  async function load(api: ViaApi, t: Transport, followDip: boolean) {
+  async function load(api: KeymapApi, t: Transport | null, followDip: boolean) {
     busy = true;
     const data = await attempt('Read keymap', async () => {
       const count = await api.getLayerCount();
@@ -70,13 +79,17 @@
       codes = Array.from(data.map);
       encoderRevision++;
     }
-    if (definition?.layoutLabels.length) {
+    // Reading the layers names vendor functions seen for the first time; the picker and legends read them from the definition.
+    const learned = royuan?.keycodes.customKeycodes;
+    if (learned && keyboard.definition && learned.length !== keyboard.definition.customKeycodes.length)
+      keyboard.definition = { ...keyboard.definition, customKeycodes: [...learned] };
+    if (via && definition?.layoutLabels.length) {
       const labels = definition.layoutLabels;
-      const packed = await attempt('Read layout options', () => api.getLayoutOptions());
+      const packed = await attempt('Read layout options', () => via.getLayoutOptions());
       options = packed === undefined ? undefined : unpackLayoutOptions(labels, packed);
     }
     keepSelection();
-    if (followDip && keyboard.hasFeature(FEATURE.DEFAULT_LAYER)) {
+    if (t && followDip && keyboard.hasFeature(FEATURE.DEFAULT_LAYER)) {
       const active = await attempt('Read DIP switch layer', () => getActiveLayers(t));
       activeBase = active?.defaultLayer;
       if (active && active.defaultLayer < layerCount) layer = active.defaultLayer;
@@ -87,9 +100,9 @@
   $effect(() => {
     const api = controller;
     const t = transport;
-    if (!api || !t) return;
+    if (!api) return;
     void load(api, t, true);
-    if (!keyboard.hasFeature(FEATURE.DEFAULT_LAYER)) return;
+    if (!t || !keyboard.hasFeature(FEATURE.DEFAULT_LAYER)) return;
     let stopped = false;
     const timer = setInterval(async () => {
       if (busy) return;
@@ -125,7 +138,7 @@
   });
 
   async function changeOption(index: number, value: number) {
-    const api = controller;
+    const api = via;
     const labels = definition?.layoutLabels;
     if (!api || !labels || !options || busy) return;
     const previous = options;
@@ -231,7 +244,7 @@
   async function confirm() {
     const api = controller;
     const t = transport;
-    if (!api || !t || busy || !confirming) return;
+    if (!api || busy || !confirming) return;
     const action = confirming;
     const data = imported;
     const target = layer;
@@ -239,7 +252,7 @@
     confirming = undefined;
     imported = undefined;
     busy = true;
-    if (action === 'layer' && factory) await run('Reset layer', () => api.setLayer(target, factory));
+    if (action === 'layer' && factory && via) await run('Reset layer', () => via.setLayer(target, factory));
     else if (action === 'keymap') await run('Reset keymap', () => api.resetKeymap());
     else if (action === 'import' && data) await run('Write keymap backup', () => api.setKeymap(data));
     // A bulk operation can stop after writing some chunks; read back even on failure.
@@ -268,10 +281,8 @@
   {:else if layerCount === 0}
     {#if busy}
       <p class="muted">Reading keymap…</p>
-    {:else if transport}
-      <button type="button" class="btn retry" onclick={() => transport && controller && load(controller, transport, true)}>
-        Read keymap
-      </button>
+    {:else}
+      <button type="button" class="btn retry" onclick={() => controller && load(controller, transport, true)}> Read keymap </button>
     {/if}
   {:else}
     <div class="card board-card">
@@ -294,7 +305,7 @@
           type="button"
           class="btn compact"
           disabled={busy || !!confirming}
-          onclick={() => transport && controller && load(controller, transport, false)}
+          onclick={() => controller && load(controller, transport, false)}
         >
           {busy ? 'Working…' : 'Reload'}
         </button>
@@ -397,9 +408,11 @@
               Reset layer
             </button>
           {/if}
-          <button type="button" class="btn compact danger" disabled={busy || !!confirming} onclick={() => (confirming = 'keymap')}>
-            Reset keymap
-          </button>
+          {#if canReset}
+            <button type="button" class="btn compact danger" disabled={busy || !!confirming} onclick={() => (confirming = 'keymap')}>
+              Reset keymap
+            </button>
+          {/if}
         </div>
       </div>
       {#if confirming}
@@ -442,7 +455,14 @@
           {#if keys.length < selectedKeys.length}<span class="muted matrix">Knob rotation is set one encoder at a time.</span>{/if}
         </div>
         {#if first !== undefined}
-          <KeycodePicker value={first} onchange={(value) => assignMany(keys, value)} disabled={busy || !!confirming} {layerCount} />
+          <KeycodePicker
+            value={first}
+            onchange={(value) => assignMany(keys, value)}
+            disabled={busy || !!confirming}
+            {layerCount}
+            filter={storable}
+            composites={!royuan}
+          />
         {/if}
       </div>
     {:else if selectedKey}
@@ -472,6 +492,8 @@
                 onchange={(value) => assignEncoder(id, direction, value)}
                 disabled={busy || !!confirming}
                 {layerCount}
+                filter={storable}
+                composites={!royuan}
               />
             {/if}
           {:else}
@@ -487,7 +509,14 @@
             <span class="chip">{keycodeLabel(code, definition.customKeycodes)} <code>0x{hex(code, 4)}</code></span>
             <span class="muted matrix">R{key.row} · C{key.col}</span>
           </div>
-          <KeycodePicker value={code} onchange={(value) => assign(key, value)} disabled={busy || !!confirming} {layerCount} />
+          <KeycodePicker
+            value={code}
+            onchange={(value) => assign(key, value)}
+            disabled={busy || !!confirming}
+            {layerCount}
+            filter={storable}
+            composites={!royuan}
+          />
         </div>
       {/if}
     {:else}

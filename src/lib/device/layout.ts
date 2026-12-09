@@ -1,4 +1,5 @@
 import keychron from './definitions/keychron';
+import type { Category } from '../keycodes';
 
 /** One physical key, positioned in key units (1u = one standard keycap). */
 export interface LayoutKey {
@@ -36,6 +37,8 @@ export interface CustomKeycode {
   name: string;
   title: string;
   shortName: string;
+  /** Picker tab; firmware-specific keycodes default to the keyboard's own tab. */
+  category?: Category;
 }
 
 /** VIA layout option: a plain name is a toggle; [name, ...choices] is a dropdown. */

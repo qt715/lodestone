@@ -4,17 +4,19 @@
 
 My WebHID frontend for the keyboards I use. It talks to each keyboard's own protocol from the browser (WebHID) or as a desktop app, and since my boards run QMK, it happens to speak VIA too, so most VIA keyboards work as well.
 
-Right now that means Keychron Hall-effect (magnetic switch) boards: everything Keychron Launcher does (actuation points, rapid trigger, DKS, snap tap, gamepad keys, live key travel, calibration) plus per-key **continuous rapid trigger**, which needs the small [firmware patch set](firmware/keychron/) in this repository.
+Right now that means Keychron Hall-effect (magnetic switch) boards: everything Keychron Launcher does (actuation points, rapid trigger, DKS, snap tap, gamepad keys, live key travel, calibration) plus per-key **continuous rapid trigger**, which needs the small [firmware patch set](firmware/keychron/) in this repository. And the Keydous NJ98-CP V4S, a RongYuan Hall-effect board with its own protocol.
 
 ![Performance page: per-key actuation and rapid trigger](docs/screenshots/performance.png)
 
 ## Keyboards
 
-| Keyboard                                                 | Support                                                                                                                    |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Keychron K2 HE (ANSI)                                    | Everything, including the patched firmware. My daily driver, tested on hardware.                                           |
-| Other Keychron HE boards (K4/K6/K8/K10 HE, Q0-Q6/Q12 HE) | Same firmware and protocol, layouts bundled. Not tried on hardware.                                                        |
-| Anything that speaks VIA                                 | Keymap, encoders, layout options, macros, lighting. Import the keyboard's VIA definition JSON once and Lodestone keeps it. |
+| Keyboard                                                 | Support                                                                                                                                                                                                                                        |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Keychron K2 HE (ANSI)                                    | Everything, including the patched firmware. My daily driver, tested on hardware.                                                                                                                                                               |
+| Other Keychron HE boards (K4/K6/K8/K10 HE, Q0-Q6/Q12 HE) | Same firmware and protocol, layouts bundled. Not tried on hardware.                                                                                                                                                                            |
+| Keydous NJ98-CP V4S                                      | Everything the vendor driver does except the RGB per-key pattern and animated screen pictures: keymap, actuation, continuous rapid trigger, advanced keys, macros, live travel, lighting, screen pictures. Tested on hardware (firmware 4.11). |
+| Keydous NJ98-CP V4                                       | Same protocol and layout as the V4S. Not tried on hardware.                                                                                                                                                                                    |
+| Anything that speaks VIA                                 | Keymap, encoders, layout options, macros, lighting. Import the keyboard's VIA definition JSON once and Lodestone keeps it.                                                                                                                     |
 
 Keyboards get added as I start using them. One with its own protocol gets its own protocol module (`src/lib/protocol/`) on top of the shared HID layer.
 
@@ -28,6 +30,16 @@ Keyboards get added as I start using them. One with its own protocol gets its ow
 - Live key travel heatmap and a per-key travel graph showing the actuation and rapid trigger points.
 - Guided calibration.
 - Keychron per-key RGB, mixed lighting regions, lock indicators, wireless sleep timers.
+
+**Keydous NJ98-CP V4/V4S** (RongYuan RY5088 feature-report protocol)
+
+- Three profiles. Per key or for every key at once: actuation point (0.10-3.30 mm in 0.01 mm steps), continuous rapid trigger with separate press and release sensitivity, bottom dead zone. The board's rapid trigger is continuous by itself: once a key has actuated, it re-triggers anywhere in the travel until the key is fully released.
+- Keymap for the base and Fn layer, including the knob's turns and press. Keydous' own functions (Fn, lighting keys, connection switching) show by name and can be put back.
+- Live travel heatmap and per-key graph from the board's travel stream (USB only).
+- Advanced keys: dynamic keystroke (up to four keys on four travel events, tap or hold), mod-tap, toggle (latching or repeating) and snap tap pairs.
+- Macros: 50 slots of key, mouse button and mouse move events with delays and a repeat count, recorded from your keyboard or edited by hand. Keys run them once (repeated), in a loop until pressed again, or while held.
+- Backlight effects, brightness, speed, direction and colour; wireless sleep timers. The screen's clock is set on connect.
+- Screen pictures: any image fitted to the 160×80 display, into one of its five slots (USB only). The board cannot send pictures back, so Lodestone remembers what it uploaded.
 
 **VIA, on any keyboard**
 
@@ -50,7 +62,7 @@ Keyboards get added as I start using them. One with its own protocol gets its ow
 | **Appearance**                                              |                                                      |
 | ![Appearance settings](docs/screenshots/appearance.png)     |                                                      |
 
-Every page works against a simulated keyboard too: open the app with `?demo` (a Keychron K2 HE) or `?demo=via` (a split VIA keyboard), or click **Try the demo keyboard**.
+Every page works against a simulated keyboard too: open the app with `?demo` (a Keychron K2 HE), `?demo=via` (a split VIA keyboard) or `?demo=nj98` (a Keydous NJ98-CP V4S), or click **Try the demo keyboard**.
 
 ## Use it
 
@@ -81,7 +93,7 @@ sudo install -Dm644 packaging/linux/70-lodestone.rules /etc/udev/rules.d/70-lode
 sudo udevadm control --reload-rules
 ```
 
-Then replug the keyboard. The rule covers Keychron (`3434`) and QMK's default vendor ID (`feed`). If your keyboard uses another vendor ID (Lodestone shows it), add it to the rule's `idVendor` list. udev can't match the VIA usage page itself, and opening every hidraw device to your session would also expose security keys and other HID devices.
+Then replug the keyboard. The rule covers Keychron (`3434`), QMK's default vendor ID (`feed`) and RongYuan (`3151`, the NJ98-CP). If your keyboard uses another vendor ID (Lodestone shows it), add it to the rule's `idVendor` list. udev can't match the VIA usage page itself, and opening every hidraw device to your session would also expose security keys and other HID devices.
 
 ## Keychron firmware patches
 
@@ -104,16 +116,14 @@ bun run tauri build            # desktop installers
 
 How it fits together:
 
-- `src/lib/hid/`: transports. `backend.ts` is the interface; `webhid.ts` and `native.ts` (Tauri commands backed by `src-tauri/src/hid.rs`) implement it.
-- `src/lib/protocol/`: VIA (`via.ts`) and Keychron (`keychron.ts`, `analog.ts`, `rgb.ts`, `misc.ts`) commands. Byte layouts follow the QMK and Keychron firmware sources; `analog.test.ts` checks the HE profile codec against bytes produced by the firmware's own structs (`fixtures/profile-golden.c`).
-- `src/lib/mock/`: an in-memory firmware that answers the same commands; used by the tests and the demo keyboards.
-- `src/lib/device/`: VIA definition parsing (KLE layouts with rotation, encoders, layout options) and the bundled Keychron definitions (`bun scripts/gen-definitions.ts` regenerates the index after adding JSON files).
-- `src/lib/panels/`: one Svelte component per page.
-
-A keyboard that doesn't speak VIA (e.g. a proprietary protocol) would need its own protocol module and panels; the transport layer is shared.
+- `src/lib/hid/`: transports. `backend.ts` is the interface; `webhid.ts` and `native.ts` (Tauri commands backed by `src-tauri/src/hid.rs`) implement it. VIA boards use raw HID reports (`transport.ts`), RongYuan boards 64-byte feature reports (`feature.ts`).
+- `src/lib/protocol/`: VIA (`via.ts`), Keychron (`keychron.ts`, `analog.ts`, `rgb.ts`, `misc.ts`) and RongYuan (`royuan.ts`, keymap translation in `royuan-keys.ts` and `royuan-keymap.ts`) commands. Byte layouts follow the QMK and Keychron firmware sources; `analog.test.ts` checks the HE profile codec against bytes produced by the firmware's own structs (`fixtures/profile-golden.c`). The RongYuan opcodes follow [sharkfin's protocol notes](https://github.com/dniminenn/sharkfin/blob/master/docs/PROTOCOL.md) and were checked on a NJ98-CP V4S.
+- `src/lib/mock/`: in-memory firmware that answers the same commands; used by the tests and the demo keyboards.
+- `src/lib/device/`: VIA definition parsing (KLE layouts with rotation, encoders, layout options), the bundled Keychron definitions (`bun scripts/gen-definitions.ts` regenerates the index after adding JSON files) and the RongYuan board registry (`royuan.ts`), keyed by the device id the board reports.
+- `src/lib/panels/`: one Svelte component per page; `panels/royuan/` holds the RongYuan board's own pages.
 
 ## License
 
 [GPL-3.0-or-later](LICENSE). The bundled keyboard definitions (`src/lib/device/definitions/keychron/`) come from Keychron's `qmk_firmware` and the keycode table is generated from QMK's keycode data; both are GPL-2.0-or-later. The firmware patches in `firmware/keychron/` are GPL-2.0-or-later like the firmware they modify.
 
-Lodestone is not affiliated with Keychron, QMK or VIA.
+Lodestone is not affiliated with Keychron, Keydous, RongYuan, QMK or VIA.

@@ -72,7 +72,7 @@
                 <span class="mono muted">{hex4(device.vendorId)}:{hex4(device.productId)}</span>
               </button>
             {:else}
-              <p class="empty muted">No VIA keyboard found. Plug one in by USB cable; it shows up here by itself.</p>
+              <p class="empty muted">No supported keyboard found. Plug one in by USB cable; it shows up here by itself.</p>
             {/each}
           </div>
         {/if}
@@ -82,6 +82,7 @@
 
       <div class="row foot">
         <button class="btn" onclick={() => keyboard.connectDemo()}>Try the demo keyboard</button>
+        <button class="btn" onclick={() => keyboard.connectRoyuanDemo()}>Demo NJ98-CP</button>
         <button class="btn" onclick={() => fileInput.click()}>Import VIA definition…</button>
       </div>
     </div>

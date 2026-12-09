@@ -259,12 +259,12 @@ export function keycodeOptions(custom?: readonly CustomKeycode[]): readonly Keyc
   if (!custom?.length) return pickerOptions;
   return [
     ...pickerOptions,
-    ...custom.map(({ name, title, shortName }, i): KeycodeOption => ({
+    ...custom.map(({ name, title, shortName, category }, i): KeycodeOption => ({
       code: KEYCHRON_FIRST + i,
       name,
       label: shortName || name,
       aliases: [title, `QK_KB_${i}`],
-      category: 'Keychron',
+      category: category ?? 'Keychron',
     })),
   ];
 }

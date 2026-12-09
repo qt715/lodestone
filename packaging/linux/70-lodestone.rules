@@ -1,4 +1,5 @@
 # udev cannot match the VIA usage page directly. Match known USB vendors instead
 # of exposing all hidraw devices. Add your board's VID below if it differs.
 # uaccess grants the active local seat access; it does not make devices world-writable.
-SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="3434|feed", TAG+="uaccess"
+# 3434 Keychron, feed QMK default, 3151 RongYuan (Keydous NJ98-CP and other Hall-effect boards).
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="3434|feed|3151", TAG+="uaccess"

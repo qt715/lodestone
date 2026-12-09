@@ -12,6 +12,13 @@
   import Lighting from './lib/panels/Lighting.svelte';
   import Settings from './lib/panels/Settings.svelte';
   import Appearance from './lib/panels/Appearance.svelte';
+  import RoyuanPerformance from './lib/panels/royuan/Performance.svelte';
+  import RoyuanLiveTravel from './lib/panels/royuan/LiveTravel.svelte';
+  import RoyuanLighting from './lib/panels/royuan/Lighting.svelte';
+  import RoyuanSettings from './lib/panels/royuan/Settings.svelte';
+  import RoyuanAdvanced from './lib/panels/royuan/Advanced.svelte';
+  import RoyuanMacros from './lib/panels/royuan/Macros.svelte';
+  import RoyuanDisplay from './lib/panels/royuan/Display.svelte';
   import { VIA_DEMO_DEFINITION } from './lib/device/fixtures/split-via';
   import { FEATURE } from './lib/protocol/keychron';
   import { keyboard } from './lib/state/keyboard.svelte';
@@ -29,16 +36,39 @@
 
   const hasAnalog = () => keyboard.analog !== null;
   const hasLighting = () => (keyboard.definition?.via.menus?.length ?? 0) > 0 || keyboard.hasFeature(FEATURE.KEYCHRON_RGB);
+  const isRoyuan = () => keyboard.royuan !== null;
+  const isVia = () => keyboard.royuan === null;
 
   const pages: Page[] = [
     { id: 'performance', label: 'Performance', group: 'Hall effect', icon: 'performance', component: Performance, available: hasAnalog },
+    {
+      id: 'performance',
+      label: 'Performance',
+      group: 'Hall effect',
+      icon: 'performance',
+      component: RoyuanPerformance,
+      available: isRoyuan,
+    },
     { id: 'advanced', label: 'Advanced keys', group: 'Hall effect', icon: 'advanced', component: Advanced, available: hasAnalog },
+    { id: 'advanced', label: 'Advanced keys', group: 'Hall effect', icon: 'advanced', component: RoyuanAdvanced, available: isRoyuan },
     { id: 'live', label: 'Live travel', group: 'Hall effect', icon: 'live', component: LiveTravel, available: hasAnalog },
+    { id: 'live', label: 'Live travel', group: 'Hall effect', icon: 'live', component: RoyuanLiveTravel, available: isRoyuan },
     { id: 'calibration', label: 'Calibration', group: 'Hall effect', icon: 'calibration', component: Calibration, available: hasAnalog },
     { id: 'keymap', label: 'Keymap', group: 'Keyboard', icon: 'keymap', component: Keymap },
-    { id: 'macros', label: 'Macros', group: 'Keyboard', icon: 'macros', component: Macros },
+    { id: 'macros', label: 'Macros', group: 'Keyboard', icon: 'macros', component: Macros, available: isVia },
+    { id: 'macros', label: 'Macros', group: 'Keyboard', icon: 'macros', component: RoyuanMacros, available: isRoyuan },
     { id: 'lighting', label: 'Lighting', group: 'Keyboard', icon: 'lighting', component: Lighting, available: hasLighting },
-    { id: 'settings', label: 'Settings', group: 'Keyboard', icon: 'settings', component: Settings },
+    { id: 'lighting', label: 'Lighting', group: 'Keyboard', icon: 'lighting', component: RoyuanLighting, available: isRoyuan },
+    {
+      id: 'display',
+      label: 'Display',
+      group: 'Keyboard',
+      icon: 'system',
+      component: RoyuanDisplay,
+      available: () => !!keyboard.royuan?.model.screen,
+    },
+    { id: 'settings', label: 'Settings', group: 'Keyboard', icon: 'settings', component: Settings, available: isVia },
+    { id: 'settings', label: 'Settings', group: 'Keyboard', icon: 'settings', component: RoyuanSettings, available: isRoyuan },
   ];
   /** Not tied to a keyboard: pinned to the foot of the sidebar and reachable from the connect screen. */
   const appearancePage: Page = { id: 'appearance', label: 'Appearance', group: 'App', icon: 'appearance', component: Appearance };
@@ -54,6 +84,7 @@
   onMount(() => {
     const params = new URLSearchParams(location.search);
     if (params.get('demo') === 'via') void keyboard.connectDemo(VIA_DEMO_DEFINITION, 'via');
+    else if (params.get('demo') === 'nj98') void keyboard.connectRoyuanDemo();
     else if (params.has('demo')) void keyboard.connectDemo();
     else void keyboard.init();
   });
@@ -69,7 +100,9 @@
 {/snippet}
 
 {#if keyboard.connected && keyboard.definition}
-  {@const firmware = keyboard.identity?.firmware ?? `VIA protocol ${keyboard.viaProtocol}`}
+  {@const firmware = keyboard.royuan
+    ? `Firmware ${keyboard.royuan.firmware}`
+    : (keyboard.identity?.firmware ?? `VIA protocol ${keyboard.viaProtocol}`)}
   <div class="app" class:rail>
     <nav aria-label="Pages">
       <a class="brand" href="#/{visible[0]?.id ?? ''}" title={rail ? 'Lodestone' : undefined}>
@@ -83,7 +116,7 @@
           <strong title={keyboard.definition.name}>{keyboard.definition.name}</strong>
           <span class="mono muted" title={firmware}>{firmware}</span>
         </div>
-        {#if keyboard.mock}<span class="chip demo">Demo</span>{/if}
+        {#if keyboard.mock || keyboard.royuanMock}<span class="chip demo">Demo</span>{/if}
         <button class="btn icon compact disconnect" onclick={() => keyboard.disconnect()} aria-label="Disconnect" title="Disconnect">
           <Icon name="power" />
         </button>

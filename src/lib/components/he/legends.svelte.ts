@@ -1,6 +1,7 @@
 import { keyId, type LayoutKey } from '../../device/layout';
 import { keycodeLabel } from '../../keycodes';
 import { FEATURE, getActiveLayers } from '../../protocol/keychron';
+import { RoyuanKeymap } from '../../protocol/royuan-keymap';
 import { ViaApi } from '../../protocol/via';
 import { keyboard } from '../../state/keyboard.svelte';
 import { attempt } from '../../state/toast.svelte';
@@ -23,14 +24,21 @@ class Legends {
   private loading = false;
 
   async ensureLoaded(): Promise<void> {
-    const { transport, definition } = keyboard;
-    if (!transport || !definition || this.loading || this.loadedGeneration === keyboard.generation) return;
+    const { transport, definition, royuan } = keyboard;
+    if ((!transport && !royuan) || !definition || this.loading || this.loadedGeneration === keyboard.generation) return;
     this.loading = true;
     try {
-      const layer = keyboard.hasFeature(FEATURE.DEFAULT_LAYER)
-        ? ((await attempt('Reading active layer', () => getActiveLayers(transport)))?.defaultLayer ?? 0)
-        : 0;
-      const flat = await attempt('Reading keymap', () => new ViaApi(transport, definition.rows, definition.cols).getLayer(layer));
+      let layer = 0;
+      let flat: Uint16Array | undefined;
+      if (royuan) {
+        // Layer 0 of the flat map is the base layer of the active profile.
+        const keymap = new RoyuanKeymap(royuan.api, royuan.model, royuan.keycodes, keyboard.royuanProfile);
+        flat = await attempt('Reading keymap', () => keymap.getKeymap());
+      } else if (transport) {
+        if (keyboard.hasFeature(FEATURE.DEFAULT_LAYER))
+          layer = (await attempt('Reading active layer', () => getActiveLayers(transport)))?.defaultLayer ?? 0;
+        flat = await attempt('Reading keymap', () => new ViaApi(transport, definition.rows, definition.cols).getLayer(layer));
+      }
       if (!flat) return;
       const codes = new Map<string, number>();
       for (const key of definition.keys) codes.set(keyId(key), flat[key.row * definition.cols + key.col]);
