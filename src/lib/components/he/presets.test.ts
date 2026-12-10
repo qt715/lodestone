@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 import { BasicMode } from '../../protocol/analog';
-import { BUILTIN_PRESETS, parsePresets, presetFrom, presetMatches, presetPatch, validatePreset, type TravelPreset } from './presets';
+import {
+  BUILTIN_PRESETS,
+  parsePresets,
+  presetFrom,
+  presetMatches,
+  presetPatch,
+  resolvePresetMode,
+  validatePreset,
+  type TravelPreset,
+} from './presets';
 
 const gaming: TravelPreset = { id: 'g', name: 'Gaming', mode: BasicMode.Rapid, actuation: 12, rtPress: 3, rtRelease: 3 };
 
@@ -9,10 +18,17 @@ describe('preset validation', () => {
     for (const p of BUILTIN_PRESETS) expect(validatePreset(p)).toBeDefined();
   });
 
-  test('rejects out-of-range, non-integer and unknown-mode values', () => {
+  test('accepts finer-resolution depths and rejects out-of-range or unknown-mode values', () => {
+    expect(validatePreset({ ...gaming, actuation: 6.7, rtPress: 3.5, rtRelease: 3.5 })).toEqual({
+      ...gaming,
+      actuation: 6.7,
+      rtPress: 3.5,
+      rtRelease: 3.5,
+    });
     expect(validatePreset({ ...gaming, actuation: 0 })).toBeUndefined();
     expect(validatePreset({ ...gaming, actuation: 40 })).toBeUndefined();
-    expect(validatePreset({ ...gaming, rtPress: 1.5 })).toBeUndefined();
+    expect(validatePreset({ ...gaming, rtPress: 0 })).toBeUndefined();
+    expect(validatePreset({ ...gaming, rtPress: Number.NaN })).toBeUndefined();
     expect(validatePreset({ ...gaming, rtRelease: 41 })).toBeUndefined();
     expect(validatePreset({ ...gaming, mode: BasicMode.Global })).toBeUndefined();
     expect(validatePreset({ ...gaming, name: '   ' })).toBeUndefined();
@@ -39,15 +55,28 @@ describe('preset validation', () => {
 });
 
 describe('applying presets', () => {
-  test('global setting stores a linked release as 0; keys store it', () => {
+  test('global setting stores a linked release as 0; keys store it and round to 0.1 mm for Keychron', () => {
     expect(presetPatch(gaming, 'global')).toEqual({ mode: BasicMode.Rapid, actuation: 12, rtPress: 3, rtRelease: 0 });
     expect(presetPatch(gaming, 'keys')).toEqual({ mode: BasicMode.Rapid, actuation: 12, rtPress: 3, rtRelease: 3 });
     expect(presetPatch({ ...gaming, rtRelease: 5 }, 'global').rtRelease).toBe(5);
+    expect(presetPatch({ ...gaming, actuation: 6.7, rtPress: 3.5, rtRelease: 3.5 }, 'keys')).toEqual({
+      mode: BasicMode.Rapid,
+      actuation: 7,
+      rtPress: 4,
+      rtRelease: 4,
+    });
   });
 
   test('regular presets keep the rapid-trigger values', () => {
     const typing = { ...gaming, mode: BasicMode.Regular as const, actuation: 20 };
     expect(presetPatch(typing, 'keys')).toEqual({ mode: BasicMode.Regular, actuation: 20 });
+  });
+
+  test('boards with only continuous RT resolve Rapid presets to Continuous RT', () => {
+    const crtOnly = [BasicMode.Regular, BasicMode.RapidContinuous];
+    expect(resolvePresetMode(BasicMode.Rapid, crtOnly)).toBe(BasicMode.RapidContinuous);
+    expect(resolvePresetMode(BasicMode.RapidContinuous, [BasicMode.Regular, BasicMode.Rapid])).toBeUndefined();
+    expect(presetMatches(gaming, { mode: BasicMode.RapidContinuous, actuation: 12, rtPress: 3, rtRelease: 3 }, crtOnly)).toBe(true);
   });
 
   test('matching ignores rapid-trigger values in regular mode', () => {

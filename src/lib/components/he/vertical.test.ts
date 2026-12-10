@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { FULL_TRAVEL } from '../../protocol/analog';
-import { fromDisplay, rulerTicks, stepFor, toDisplayText, unitsToY, yToUnits } from './vertical';
+import { formatTravelValue, fromDisplay, rulerTicks, stepFor, toDisplayText, unitsToY, yToUnits } from './vertical';
 
 describe('track geometry', () => {
   test('0 mm is the top and the full travel the bottom', () => {
@@ -71,5 +71,25 @@ describe('display units', () => {
     ]);
     expect(labels('percent').map(([, l]) => l)).toEqual(['0', '25', '50', '75', '100']);
     expect(rulerTicks('mm')).toHaveLength(FULL_TRAVEL + 1);
+  });
+  test('fine 0.01 mm step and custom 3.7 mm span round-trip cleanly', () => {
+    const span = 37;
+    const step = 0.1;
+    expect(unitsToY(37, 240, span)).toBe(240);
+    expect(yToUnits(unitsToY(6.7, 240, span), 240, 1, 33, span, step)).toBe(6.7);
+    expect(stepFor('ArrowDown', 6.7, 1, 33, step)).toBe(6.8);
+    expect(stepFor('PageDown', 6.7, 1, 33, step)).toBe(7.7);
+    expect(toDisplayText(6.7, 'mm', span, step)).toBe('0.67');
+    expect(formatTravelValue(6.7, 'mm', span, step)).toBe('0.67 mm');
+    expect(fromDisplay(0.67, 'mm', 1, 33, span, step)).toBe(6.7);
+    expect(fromDisplay(100, 'percent', 1, 37, span, step)).toBe(37);
+    const mmLabels = rulerTicks('mm', span).flatMap((t) => (t.label === undefined ? [] : [[t.units, t.label]]));
+    expect(mmLabels).toEqual([
+      [0, '0'],
+      [10, '1'],
+      [20, '2'],
+      [30, '3'],
+      [37, '3.7'],
+    ]);
   });
 });

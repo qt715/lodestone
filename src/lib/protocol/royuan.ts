@@ -3,10 +3,11 @@
  * 64-byte feature reports, report ID 0, both directions, on vendor usage page 0xFFFF usage 2. Live key travel
  * arrives as input report 5 on usage 1 of another interface.
  *
- * Opcodes and packet shapes follow sharkfin's protocol notes (github.com/dniminenn/sharkfin, docs/PROTOCOL.md);
- * every command used here was round-tripped on a NJ98-CP V4S (device 3793, firmware 4.11): identify, profile,
- * keymap and Fn layer read/write, keymap sub-layers, lighting, sleep timers, switch columns including the advanced
- * key kinds (dynamic keystroke, mod-tap, toggle, snap tap), macros and the travel stream.
+ * Opcodes and packet shapes follow sharkfin's protocol notes (github.com/dniminenn/sharkfin, docs/PROTOCOL.md)
+ * and the Keydous v4 driver; every command used here was round-tripped on a NJ98-CP V4S (device 3793,
+ * firmware 4.11): identify, profile, report rate, debounce, keyboard options, keymap and Fn layer read/write,
+ * keymap sub-layers, lighting, sleep timers, switch columns including the advanced key kinds (dynamic
+ * keystroke, mod-tap, toggle, snap tap), raw ADC readback, macros and the travel stream.
  *
  * Keys are addressed by matrix slot, `slot = col * 6 + row` (128 slots). Profiles hold the keymap, the Fn layer
  * and the switch settings; the switch columns are read and written on the active profile only.
@@ -17,10 +18,16 @@ import { hex, HidError } from '../hid/transport';
 
 export const OP = {
   RESET: 0x01,
+  REPORT_RATE_SET: 0x03,
+  REPORT_RATE_GET: 0x83,
   PROFILE_SET: 0x04,
   PROFILE_GET: 0x84,
+  DEBOUNCE_SET: 0x06,
+  DEBOUNCE_GET: 0x86,
   LIGHT_SET: 0x07,
   LIGHT_GET: 0x87,
+  OPTIONS_SET: 0x09,
+  OPTIONS_GET: 0x89,
   KEYMAP_SET: 0x0a,
   KEYMAP_GET: 0x8a,
   FN_SET: 0x10,
@@ -28,6 +35,8 @@ export const OP = {
   SLEEP_SET: 0x11,
   SLEEP_GET: 0x91,
   TRAVEL_STREAM: 0x1b,
+  CAL_ZERO: 0x1c,
+  CAL_MAX: 0x1e,
   CLOCK: 0x28,
   SWITCH_SET: 0x65,
   SWITCH_GET: 0xe5,
@@ -215,10 +224,14 @@ export const SWITCH = {
   /** Every slot's dynamic keystroke actions, read only: four blocks of 128 bytes, one per sub-layer. */
   DKS_ACTIONS_ALL: 10,
   SWITCH_TYPE: 252,
+  /** Per-slot travel counts recorded during max-travel calibration (0x1E), read only. */
+  CALIBRATION_PROGRESS: 254,
+  /** Per-slot live raw Hall sensor ADC counts, read only. */
+  RAW_ADC: 255,
 } as const;
 export type SwitchColumn = (typeof SWITCH)[keyof typeof SWITCH];
 
-/** Two-byte columns (travel counts); the others hold one byte per slot. */
+/** Two-byte columns (travel counts or raw ADC); the others hold one byte per slot. */
 const WIDE_COLUMNS: ReadonlySet<number> = new Set([
   SWITCH.ACTUATION,
   SWITCH.RELEASE,
@@ -226,6 +239,8 @@ const WIDE_COLUMNS: ReadonlySet<number> = new Set([
   SWITCH.RT_RELEASE,
   SWITCH.DKS_START,
   SWITCH.BOTTOM_DEAD_ZONE,
+  SWITCH.CALIBRATION_PROGRESS,
+  SWITCH.RAW_ADC,
 ]);
 export const isWideColumn = (column: number): boolean => WIDE_COLUMNS.has(column);
 
@@ -387,6 +402,61 @@ export function decodeLight(reply: Uint8Array, flags: LightFlags): LightState {
 export function lightPacket(s: LightState, flags: LightFlags): Uint8Array {
   const nibble = s.fixed ? flags.fixed : flags.rainbow;
   return packet(OP.LIGHT_SET, [s.mode, flags.speedMax - s.speed, s.brightness, ((s.option & 0x0f) << 4) | nibble, s.r, s.g, s.b], 'bit8');
+}
+
+// ---- input & options ----------------------------------------------------------------------------
+
+/** Wired USB report rates in wire code order (code 0 = 8000 Hz … code 6 = 125 Hz). */
+export const REPORT_RATES = [8000, 4000, 2000, 1000, 500, 250, 125] as const;
+export type ReportRateHz = (typeof REPORT_RATES)[number];
+
+export function decodeReportRate(code: number): ReportRateHz {
+  return REPORT_RATES[code] ?? 125;
+}
+
+export function encodeReportRate(hz: number): number {
+  const index = REPORT_RATES.indexOf(hz as ReportRateHz);
+  if (index < 0) throw new RangeError(`unsupported report rate ${hz} Hz`);
+  return index;
+}
+
+/** Rapid-trigger stabilization steps (wire value 0..5, displayed as 0..125). */
+export const RT_STABILITY_STEPS = [0, 25, 50, 75, 100, 125] as const;
+
+export interface KeyboardOptions {
+  /** OS mode byte (0 = Windows, 1 = macOS, 2 = Android, 3 = iOS). Preserved across writes. */
+  fnOs: number;
+  fnProfile: number;
+  antiMistouch: boolean;
+  /** 0, 25, 50, 75, 100, or 125 (encoded as 0..5 on the wire). */
+  rtStability: number;
+  swapWasd: boolean;
+  /** Trailing lock bytes (Win lock, Alt+Tab, Alt+F4), preserved on read-modify-write. */
+  winLock: boolean;
+  altTabLock: boolean;
+  altF4Lock: boolean;
+}
+
+export function decodeOptions(reply: Uint8Array): KeyboardOptions {
+  const stab = reply[4] <= 5 ? reply[4] * 25 : 0;
+  return {
+    fnOs: reply[1],
+    fnProfile: reply[2],
+    antiMistouch: reply[3] === 1,
+    rtStability: stab,
+    swapWasd: reply[5] === 1,
+    winLock: reply[6] === 1,
+    altTabLock: reply[8] === 1,
+    altF4Lock: reply[9] === 1,
+  };
+}
+
+export function optionsPacket(o: KeyboardOptions): Uint8Array {
+  const stab = Math.min(5, Math.max(0, Math.round(o.rtStability / 25)));
+  const b = packet(OP.OPTIONS_SET, [o.fnOs, o.fnProfile, o.antiMistouch ? 1 : 0, stab, o.swapWasd ? 1 : 0, o.winLock ? 1 : 0]);
+  b[8] = o.altTabLock ? 1 : 0;
+  b[9] = o.altF4Lock ? 1 : 0;
+  return b;
 }
 
 // ---- sleep --------------------------------------------------------------------------------------
@@ -571,7 +641,13 @@ export class RoyuanApi {
     const wide = isWideColumn(column);
     const pages = wide ? 4 : 2;
     const bytes = new Uint8Array(pages * 64);
-    for (let page = 0; page < pages; page++) bytes.set(await this.link.readPage(packet(OP.SWITCH_GET, [column, 1, page])), page * 64);
+    for (let page = 0; page < pages; page++) {
+      const reply = await this.link.readPage(packet(OP.SWITCH_GET, [column, 1, page]));
+      // When calibration progress has no data on a page, some firmware echoes the 0xE5 request instead of zeros.
+      const echoed =
+        column === SWITCH.CALIBRATION_PROGRESS && reply[0] === OP.SWITCH_GET && reply[1] === column && reply[2] === 1 && reply[3] === page;
+      if (!echoed) bytes.set(reply, page * 64);
+    }
     return Uint16Array.from({ length: SLOTS }, (_, slot) => (wide ? bytes[slot * 2] | (bytes[slot * 2 + 1] << 8) : bytes[slot]));
   }
 
@@ -643,6 +719,28 @@ export class RoyuanApi {
     await this.link.sendPages(reports);
   }
 
+  // calibration
+
+  /** Zero (resting) calibration: `on=true` zeros the RAM rest table and samples keys; `on=false` saves it to flash. */
+  async setZeroCalibration(on: boolean): Promise<void> {
+    await this.link.request(packet(OP.CAL_ZERO, [on ? 1 : 0]), !on);
+  }
+
+  /** Full-travel calibration: `on=true` zeros the RAM bottom table and tracks presses; `on=false` saves it to flash. */
+  async setMaxCalibration(on: boolean): Promise<void> {
+    await this.link.request(packet(OP.CAL_MAX, [on ? 1 : 0]), !on);
+  }
+
+  /** Per-slot travel counts observed during max-travel calibration (0x1E). */
+  readCalibrationProgress(): Promise<Uint16Array> {
+    return this.readColumn(SWITCH.CALIBRATION_PROGRESS);
+  }
+
+  /** Per-slot live raw Hall sensor ADC counts (0 for unused matrix slots). */
+  readRawAdc(): Promise<Uint16Array> {
+    return this.readColumn(SWITCH.RAW_ADC);
+  }
+
   // lighting
 
   async getLight(flags: LightFlags): Promise<LightState> {
@@ -654,6 +752,31 @@ export class RoyuanApi {
   }
 
   // settings
+
+  async getReportRate(): Promise<ReportRateHz> {
+    const r = await this.link.request(packet(OP.REPORT_RATE_GET));
+    return decodeReportRate(r[2]);
+  }
+
+  async setReportRate(hz: ReportRateHz): Promise<void> {
+    await this.link.request(packet(OP.REPORT_RATE_SET, [0, encodeReportRate(hz)]), true);
+  }
+
+  async getDebounce(): Promise<number> {
+    return (await this.link.request(packet(OP.DEBOUNCE_GET)))[1];
+  }
+
+  async setDebounce(ms: number): Promise<void> {
+    await this.link.request(packet(OP.DEBOUNCE_SET, [Math.min(50, Math.max(0, Math.round(ms)))]), true);
+  }
+
+  async getOptions(): Promise<KeyboardOptions> {
+    return decodeOptions(await this.link.request(packet(OP.OPTIONS_GET)));
+  }
+
+  async setOptions(options: KeyboardOptions): Promise<void> {
+    await this.link.request(optionsPacket(options), true);
+  }
 
   async getSleep(): Promise<SleepTimers> {
     const r = await this.link.request(packet(OP.SLEEP_GET));
@@ -667,6 +790,10 @@ export class RoyuanApi {
       b[9 + i * 2] = (timers[name] >> 8) & 0xff;
     });
     await this.link.request(b, true);
+  }
+
+  async factoryReset(): Promise<void> {
+    await this.link.request(packet(OP.RESET), true);
   }
 
   /** The screen's clock: year (big-endian), month, day, hour, minute, second at bytes 8-14. Not saved; the board keeps time from there. */

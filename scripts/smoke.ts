@@ -16,7 +16,7 @@ await ready.promise;
 const cases: [demo: string, pages: string[]][] = [
   ['demo', ['performance', 'advanced', 'live', 'calibration', 'keymap', 'macros', 'lighting', 'settings', 'appearance']],
   ['demo=via', ['keymap', 'macros', 'lighting', 'settings']],
-  ['demo=nj98', ['performance', 'advanced', 'live', 'keymap', 'macros', 'lighting', 'display', 'settings']],
+  ['demo=nj98', ['performance', 'advanced', 'live', 'calibration', 'keymap', 'macros', 'lighting', 'display', 'settings']],
 ];
 
 const browser = await chromium.launch();

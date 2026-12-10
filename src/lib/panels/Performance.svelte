@@ -325,7 +325,7 @@
             {liveStatus}
             onmode={(m) => changeGlobal('Setting global mode', { mode: m })}
             onactuation={(v) => changeGlobal('Setting global actuation', { actuation: v })}
-            onpress={(v) => changeGlobal('Setting global sensitivity', pressPatch('global', v, global.linked))}
+            onpress={(v, link) => changeGlobal('Setting global sensitivity', pressPatch('global', v, link))}
             onrelease={(v) => changeGlobal('Setting global release sensitivity', { rtRelease: v })}
             onlink={() => changeGlobal('Linking release sensitivity', { rtRelease: 0 })}
             onpreset={applyPreset}
@@ -343,7 +343,7 @@
             {liveStatus}
             onmode={(m) => changeKeys('Setting key mode', { mode: m })}
             onactuation={(v) => changeKeys('Setting actuation', { actuation: v })}
-            onpress={(v) => changeKeys('Setting sensitivity', pressPatch('keys', v, summary.linked))}
+            onpress={(v, link) => changeKeys('Setting sensitivity', pressPatch('keys', v, link))}
             onrelease={(v) => changeKeys('Setting release sensitivity', { rtRelease: v })}
             onlink={() => changeKeys('Linking release sensitivity', (r) => ({ rtRelease: r.rtPress }))}
             onpreset={applyPreset}

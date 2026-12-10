@@ -1,12 +1,25 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Keyboard from '../../components/Keyboard.svelte';
+  import TravelControls from '../../components/he/TravelControls.svelte';
+  import type { LiveReading } from '../../components/he/TravelTrack.svelte';
+  import type { TravelPreset } from '../../components/he/presets';
   import { depthColor } from '../../components/he/travel';
-  import DepthControl from '../../components/royuan/DepthControl.svelte';
   import { watchTravel, type StreamStatus } from '../../components/royuan/stream';
   import { switchesFor } from '../../components/royuan/switches.svelte';
-  import { formatDepth, isPlain, rapidOf, summarize, switchSlot, toCounts, type DepthColumn } from '../../components/royuan/travel';
+  import {
+    formatDepth,
+    fromTenths,
+    isPlain,
+    rapidOf,
+    summarize,
+    switchSlot,
+    toCounts,
+    toTenths,
+    type DepthColumn,
+  } from '../../components/royuan/travel';
   import { keyId, type LayoutKey } from '../../device/layout';
+  import { BasicMode } from '../../protocol/analog';
   import { SWITCH } from '../../protocol/royuan';
   import { appearance, travelUnitSuffix } from '../../state/appearance.svelte';
   import { keyboard } from '../../state/keyboard.svelte';
@@ -16,6 +29,14 @@
   const { api, model, unitMm } = session;
   const { fullTravel } = model;
   const full = toCounts(fullTravel, unitMm);
+  const span = toTenths(full, unitMm);
+  const step = Number((unitMm * 10).toFixed(4));
+  const actMinCounts = toCounts(model.actuation.min, unitMm);
+  const actMaxCounts = toCounts(model.actuation.max, unitMm);
+  const rtMaxCounts = toCounts(2, unitMm);
+  const dzMaxCounts = toCounts(1, unitMm);
+  const modes = [BasicMode.Regular, BasicMode.RapidContinuous];
+
   const store = switchesFor(session);
   const table = $derived(store.profile === keyboard.royuanProfile ? store.table : undefined);
   const busy = $derived(store.pending > 0);
@@ -31,11 +52,10 @@
   const slots = $derived(targets.map((k) => switchSlot(k)!));
   const summary = $derived(table && summarize(table, slots));
   const scopeId = $derived(`${keyboard.royuanProfile}:${picked.length ? picked.map(keyId).join('|') : '*'}`);
-  let unlinkedScope = $state<string>();
-  const linked = $derived(unlinkedScope !== scopeId && (summary?.linked ?? false));
   const activeKey = $derived(picked.length === 1 ? picked[0] : undefined);
   const activeSlot = $derived(activeKey ? switchSlot(activeKey) : undefined);
-  let live = $state<number>();
+
+  let liveCounts = $state<number>();
   let status = $state<StreamStatus>('paused');
   let streamError = $state<string>();
 
@@ -45,21 +65,36 @@
 
   $effect(() => {
     const slot = activeSlot;
-    live = undefined;
+    liveCounts = undefined;
     streamError = undefined;
     if (slot === undefined) return;
     return watchTravel(
       api,
       (s, v) => {
-        if (s === slot) live = v;
+        if (s === slot) liveCounts = v;
       },
       (state, error) => {
         status = state;
         streamError = error;
-        if (state !== 'streaming') live = undefined;
+        if (state !== 'streaming') liveCounts = undefined;
       },
     );
   });
+
+  const live = $derived<LiveReading | null>(liveCounts === undefined ? null : { travel: toTenths(liveCounts, unitMm), pressed: false });
+  const liveStatus = $derived(
+    !activeKey
+      ? 'Select one key to see it live'
+      : streamError
+        ? `Live view stopped: ${streamError}`
+        : status === 'paused'
+          ? 'Paused while hidden'
+          : status === 'starting'
+            ? 'Starting stream…'
+            : liveCounts === undefined
+              ? `Move ${store.label(activeKey)} to see it live`
+              : store.label(activeKey),
+  );
 
   function setSelection(ids: Iterable<string>) {
     const wanted = new Set(ids);
@@ -69,22 +104,27 @@
   async function switchProfile(index: number) {
     if (busy || keyboard.royuanProfile === index) return;
     selected = new Set();
-    unlinkedScope = undefined;
     await store.reload(definition, index);
   }
 
-  function depthEdit(column: DepthColumn, profile: number, target: readonly number[], link = false) {
-    // Capture the scope for a slider gesture even if its idle timer finishes after the selection changes.
-    return (value: number) => store.edit(profile, target, { column, value, linked: link });
+  const clampCounts = (tenths: number, min: number, max: number) => Math.min(max, Math.max(min, fromTenths(tenths, unitMm)));
+
+  function depthEdit(column: DepthColumn, min: number, max: number, link = false) {
+    const profile = keyboard.royuanProfile;
+    const target = slots;
+    return (tenths: number) => store.edit(profile, target, { column, value: clampCounts(tenths, min, max), linked: link });
   }
 
-  async function toggleLink() {
-    if (linked) {
-      unlinkedScope = scopeId;
-      return;
-    }
-    unlinkedScope = undefined;
-    if (!summary?.linked) await store.edit(keyboard.royuanProfile, slots, { link: true });
+  function applyPreset(p: TravelPreset): Promise<void> {
+    const rapid = p.mode !== BasicMode.Regular;
+    return store.edit(keyboard.royuanProfile, slots, {
+      preset: {
+        rapid,
+        actuation: clampCounts(p.actuation, actMinCounts, actMaxCounts),
+        press: rapid ? clampCounts(p.rtPress, 1, rtMaxCounts) : undefined,
+        release: rapid ? clampCounts(p.rtRelease, 1, rtMaxCounts) : undefined,
+      },
+    });
   }
 
   const quickCodes = (predicate: (code: number) => boolean) => [...store.codes].filter(([, kc]) => predicate(kc)).map(([id]) => id);
@@ -223,114 +263,34 @@
         <p class="muted">There are no plain keys to edit in this profile.</p>
       {:else}
         {#key scopeId}
-          <div class="controls">
-            <div class="settings">
-              <fieldset>
-                <legend>
-                  Rapid trigger {#if summary.rapid === undefined}<span class="chip">mixed</span>{/if}
-                </legend>
-                <div class="modes">
-                  {#each [false, true] as on}
-                    <label class="mode" class:checked={summary.rapid === on}>
-                      <input
-                        type="radio"
-                        name="ry-rapid"
-                        checked={summary.rapid === on}
-                        disabled={busy}
-                        onchange={() => store.edit(keyboard.royuanProfile, slots, { rapid: on })}
-                      />
-                      <span>
-                        <strong>{on ? 'Continuous rapid trigger' : 'Regular'}</strong><small class="muted">
-                          {on
-                            ? 'After the first actuation, re-actuates on movement anywhere in the travel until the key is fully released.'
-                            : 'Use the fixed actuation point.'}
-                        </small>
-                      </span>
-                    </label>
-                  {/each}
-                </div>
-              </fieldset>
-              <DepthControl
-                label="Actuation point"
-                min={toCounts(model.actuation.min, unitMm)}
-                max={toCounts(model.actuation.max, unitMm)}
-                value={summary.actuation}
-                {unitMm}
-                {fullTravel}
-                disabled={busy}
-                onsettle={depthEdit(SWITCH.ACTUATION, keyboard.royuanProfile, slots)}
-              />
-              <DepthControl
-                label="Bottom dead zone"
-                min={0}
-                max={toCounts(1, unitMm)}
-                value={summary.deadZone}
-                {unitMm}
-                {fullTravel}
-                disabled={busy}
-                onsettle={depthEdit(SWITCH.BOTTOM_DEAD_ZONE, keyboard.royuanProfile, slots)}
-              />
-              <p class="muted hint">
-                Rapid trigger ignores movement this close to the bottom. A switch slammed to the bottom bounces back 0.2-0.6 mm, which rapid
-                trigger otherwise reads as a release while you are still holding the key; 0.70 mm covered the bounce on a NJ98-CP V4S.
-              </p>
-              {#if summary.rapid !== false}
-                <div class="rt-head">
-                  <h3>Rapid trigger sensitivity</h3>
-                  <button type="button" class="btn small" aria-pressed={linked} disabled={busy} onclick={toggleLink}>
-                    {linked ? 'Linked' : 'Link press & release'}
-                  </button>
-                </div>
-                <DepthControl
-                  label="Press sensitivity"
-                  min={1}
-                  max={toCounts(2, unitMm)}
-                  value={summary.press}
-                  {unitMm}
-                  {fullTravel}
-                  disabled={busy}
-                  onsettle={depthEdit(SWITCH.RT_PRESS, keyboard.royuanProfile, slots, linked)}
-                />
-                <DepthControl
-                  label="Release sensitivity"
-                  min={1}
-                  max={toCounts(2, unitMm)}
-                  value={summary.release}
-                  {unitMm}
-                  {fullTravel}
-                  disabled={busy}
-                  onsettle={depthEdit(SWITCH.RT_RELEASE, keyboard.royuanProfile, slots, linked)}
-                />
-                <p class="muted hint">The distance the key moves before rapidly pressing or releasing again.</p>
-              {/if}
-            </div>
-            <div class="switch-view">
-              <h3>Switch travel</h3>
-              <span class="mono readout">{live === undefined ? '–' : formatted(live)}</span>
-              <div class="rail" role="img" aria-label="Switch travel and actuation depth">
-                <span class="fill" style:height="{live === undefined ? 0 : percent(live)}%"></span>
-                {#if summary.deadZone}<span class="dead" style:height="{percent(summary.deadZone)}%"></span>{/if}
-                {#if summary.actuation !== undefined}<span class="mark" style:top="{percent(summary.actuation)}%" title="Actuation point"
-                  ></span>{/if}
-                {#if live !== undefined}<span class="position" style:top="{percent(live)}%"></span>{/if}
-                <span class="top mono">{formatted(0)}</span><span class="bottom mono">{formatted(full)}</span>
-              </div>
-              <p class="muted hint">
-                {!activeKey
-                  ? 'Select one key to see it live.'
-                  : streamError
-                    ? `Live travel unavailable: ${streamError}`
-                    : status === 'paused'
-                      ? 'Paused while hidden.'
-                      : status === 'starting'
-                        ? 'Starting stream…'
-                        : live === undefined
-                          ? `Move ${store.label(activeKey)} to see its travel.`
-                          : store.label(activeKey)}
-              </p>
-              <p class="hint muted">The accent line marks actuation; the shaded bottom band marks the dead zone.</p>
-            </div>
-          </div>
+          <TravelControls
+            {modes}
+            mode={summary.rapid === undefined ? undefined : summary.rapid ? BasicMode.RapidContinuous : BasicMode.Regular}
+            actuation={summary.actuation === undefined ? undefined : toTenths(summary.actuation, unitMm)}
+            rtPress={summary.press === undefined ? undefined : toTenths(summary.press, unitMm)}
+            rtRelease={summary.release === undefined ? undefined : toTenths(summary.release, unitMm)}
+            linked={summary.linked}
+            {span}
+            {step}
+            actuationMin={toTenths(actMinCounts, unitMm)}
+            actuationMax={toTenths(actMaxCounts, unitMm)}
+            sensitivityMin={toTenths(1, unitMm)}
+            sensitivityMax={toTenths(rtMaxCounts, unitMm)}
+            bottomDeadZone={summary.deadZone === undefined ? undefined : toTenths(summary.deadZone, unitMm)}
+            bottomDeadZoneMax={toTenths(dzMaxCounts, unitMm)}
+            showRelease={false}
+            livePressedKnown={false}
+            disabled={busy}
+            {live}
+            {liveStatus}
+            onmode={(m) => store.edit(keyboard.royuanProfile, slots, { rapid: m !== BasicMode.Regular })}
+            onactuation={depthEdit(SWITCH.ACTUATION, actMinCounts, actMaxCounts)}
+            onpress={(v, link) => depthEdit(SWITCH.RT_PRESS, 1, rtMaxCounts, link)(v)}
+            onrelease={depthEdit(SWITCH.RT_RELEASE, 1, rtMaxCounts)}
+            onlink={() => store.edit(keyboard.royuanProfile, slots, { link: true })}
+            onbottomdeadzone={depthEdit(SWITCH.BOTTOM_DEAD_ZONE, 0, dzMaxCounts)}
+            onpreset={applyPreset}
+          />
         {/key}
       {/if}
     </div>
@@ -341,229 +301,106 @@
   header,
   .toolbar,
   .key-legend,
-  .quick,
-  .profiles,
   .scope,
-  .rt-head {
+  .profiles,
+  .quick {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
   }
+  header,
   .toolbar,
-  .scope,
-  .rt-head {
+  .scope {
     justify-content: space-between;
   }
-  .profiles .active {
-    background: var(--accent-soft);
+  .profiles .btn.active {
     border-color: var(--accent);
+    color: var(--accent);
   }
   .dot {
-    display: inline-block;
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--success);
-    margin-left: 5px;
   }
   .loading {
-    min-height: 120px;
-    justify-content: center;
     align-items: flex-start;
   }
   .btn.small {
     padding: 4px 10px;
     font-size: 12px;
   }
-  .key-legend,
-  .hint {
-    font-size: 12px;
+  .key-legend {
+    font-size: 11px;
     color: var(--fg-muted);
   }
   .ramp {
-    width: 65px;
-    height: 8px;
-    border-radius: 3px;
+    width: 56px;
+    height: 7px;
+    border-radius: 4px;
     background: linear-gradient(to right, var(--travel-0), var(--travel-1), var(--travel-2), var(--travel-3));
   }
   .legend {
-    max-width: 100%;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
     font-size: 10px;
     color: var(--fg-muted);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .meta {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: 3px;
   }
   .val {
     font-size: 11px;
-    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
   .tag {
     font-size: 9px;
-    font-weight: 600;
-    color: var(--accent);
-    background: var(--accent-soft);
-    padding: 0 3px;
+    line-height: 1.1;
+    padding: 1px 3px;
     border-radius: 3px;
+    background: color-mix(in oklab, var(--accent) 22%, transparent);
+    color: var(--accent);
   }
   .tag.adv {
-    color: var(--warning);
-    background: color-mix(in srgb, var(--warning) 20%, transparent);
+    background: color-mix(in oklab, var(--fg-muted) 20%, transparent);
+    color: var(--fg-muted);
   }
-  .board-card :global(.key.ry-depth) {
-    --cap-border: color-mix(in oklab, var(--depth-color) 60%, var(--cap-edge, var(--border)));
+  :global(.key.ry-depth) {
+    border-color: color-mix(in oklab, var(--depth-color, var(--border)) 45%, var(--border));
   }
-  .board-card :global(.key.ry-advanced) {
-    --cap-fill: repeating-linear-gradient(135deg, var(--cap-mod) 0 5px, color-mix(in srgb, var(--warning) 12%, var(--cap-mod)) 5px 8px);
-    cursor: not-allowed;
+  :global(.key.ry-advanced) {
+    opacity: 0.65;
   }
-  .hint,
-  .scope p {
+  .hint {
     margin: 0;
+    font-size: 12px;
+  }
+  .editor {
+    container-type: inline-size;
+    container-name: editor;
+    gap: 18px;
   }
   .scope {
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 14px;
+    align-items: flex-start;
   }
   .scope h2 {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 4px 0;
+    margin: 2px 0 4px;
   }
   .scope p {
-    font-size: 12px;
+    margin: 0;
+    font-size: 13px;
   }
   .eyebrow {
     font-size: 11px;
     text-transform: uppercase;
-    font-weight: 600;
     letter-spacing: 0.06em;
-  }
-  .editor {
-    container: ry-editor / inline-size;
-    gap: 18px;
-  }
-  .controls {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(180px, 240px);
-    gap: 30px;
-  }
-  .settings {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  fieldset {
-    padding: 0;
-    margin: 0;
-    border: 0;
-    min-width: 0;
-  }
-  legend {
-    font-size: 13px;
-    font-weight: 600;
-    margin-bottom: 8px;
-  }
-  .modes {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .mode {
-    display: flex;
-    flex: 1 1 150px;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 10px;
-    cursor: pointer;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-  }
-  .mode.checked {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-  }
-  .mode span {
-    display: grid;
-    gap: 2px;
-  }
-  .mode small {
-    font-size: 11px;
-  }
-  .rt-head {
-    border-top: 1px solid var(--border);
-    padding-top: 14px;
-  }
-  .switch-view {
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
-    text-align: center;
-    background: var(--bg-raised);
-    border-radius: var(--radius);
-  }
-  .readout {
-    font-size: 20px;
-  }
-  .rail {
-    height: 220px;
-    width: 36px;
-    position: relative;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--bg);
-  }
-  .rail > span {
-    position: absolute;
-  }
-  .fill {
-    left: 0;
-    right: 0;
-    top: 0;
-    background: color-mix(in srgb, var(--travel-1) 40%, transparent);
-    border-radius: var(--radius-sm);
-  }
-  .dead {
-    bottom: 0;
-    left: 0;
-    right: 0;
-    background: repeating-linear-gradient(135deg, transparent 0 3px, var(--border) 3px 5px);
-  }
-  .mark,
-  .position {
-    left: -5px;
-    right: -5px;
-    border-top: 2px solid var(--accent);
-  }
-  .position {
-    border-color: var(--travel-1);
-    border-width: 3px;
-  }
-  .top,
-  .bottom {
-    left: calc(100% + 8px);
-    font-size: 10px;
-    white-space: nowrap;
-    color: var(--fg-muted);
-  }
-  .top {
-    top: -5px;
-  }
-  .bottom {
-    bottom: -5px;
-  }
-  @container ry-editor (max-width: 580px) {
-    .controls {
-      grid-template-columns: 1fr;
-    }
   }
 </style>

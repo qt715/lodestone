@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { FULL_TRAVEL } from '../../protocol/analog';
   import { appearance, travelUnitSuffix } from '../../state/appearance.svelte';
   import TravelTrack, { type LiveReading, type TrackBand, type TrackMark } from './TravelTrack.svelte';
-  import { displayStep, fromDisplay, toDisplayText } from './vertical';
+  import { displayStep, fromDisplay, STEP, toDisplayText } from './vertical';
 
   interface Props {
     label: string;
@@ -9,6 +10,10 @@
     value: number | undefined;
     min: number;
     max: number;
+    /** Full travel represented by the track, in 0.1 mm units. */
+    span?: number;
+    /** Quantisation step, in 0.1 mm units. */
+    step?: number;
     /** Value comes from the global setting rather than the key itself. */
     inherited?: boolean;
     disabled?: boolean;
@@ -30,6 +35,8 @@
     value,
     min,
     max,
+    span = FULL_TRAVEL,
+    step = STEP,
     inherited = false,
     disabled = false,
     draft = $bindable(null),
@@ -67,6 +74,8 @@
   </div>
   <TravelTrack
     {label}
+    {span}
+    {step}
     {height}
     {ruler}
     {marks}
@@ -83,16 +92,16 @@
     <input
       type="number"
       aria-label="{label} in {unit === 'mm' ? 'millimetres' : 'percent of full travel'}"
-      step={displayStep(unit)}
-      min={toDisplayText(min, unit)}
-      max={toDisplayText(max, unit)}
-      value={shown === undefined ? '' : toDisplayText(shown, unit)}
+      step={displayStep(unit, span, step)}
+      min={toDisplayText(min, unit, span, step)}
+      max={toDisplayText(max, unit, span, step)}
+      value={shown === undefined ? '' : toDisplayText(shown, unit, span, step)}
       placeholder="–"
       {disabled}
       onchange={(e) => {
-        const v = fromDisplay(e.currentTarget.valueAsNumber, unit, min, max);
+        const v = fromDisplay(e.currentTarget.valueAsNumber, unit, min, max, span, step);
         if (v === undefined) {
-          e.currentTarget.value = shown === undefined ? '' : toDisplayText(shown, unit);
+          e.currentTarget.value = shown === undefined ? '' : toDisplayText(shown, unit, span, step);
           return;
         }
         draft = v;
@@ -138,7 +147,7 @@
     gap: 4px;
   }
   .num input {
-    width: 64px;
+    width: 68px;
     padding: 4px 6px;
     text-align: right;
     font-family: var(--font-mono);

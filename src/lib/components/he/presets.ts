@@ -11,7 +11,7 @@ export interface TravelPreset {
   id: string;
   name: string;
   mode: PresetMode;
-  /** 0.1 mm */
+  /** 0.1 mm (may be fractional to 0.01 mm / 0.005 mm on finer boards). */
   actuation: number;
   rtPress: number;
   rtRelease: number;
@@ -27,7 +27,14 @@ export const BUILTIN_PRESETS: readonly TravelPreset[] = [
 ];
 
 const PRESET_MODES: readonly number[] = [BasicMode.Regular, BasicMode.Rapid, BasicMode.RapidContinuous];
-const inRange = (v: unknown, min: number, max: number): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
+const inRange = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+
+/** Resolve a preset's mode against what the connected board offers: boards with only continuous RT apply Rapid presets as Continuous RT. */
+export function resolvePresetMode(mode: PresetMode, supported: readonly BasicMode[]): PresetMode | undefined {
+  if (supported.includes(mode)) return mode;
+  if (mode === BasicMode.Rapid && supported.includes(BasicMode.RapidContinuous)) return BasicMode.RapidContinuous;
+  return undefined;
+}
 
 /** A stored preset if `raw` is a valid one, else undefined. */
 export function validatePreset(raw: unknown): TravelPreset | undefined {
@@ -39,8 +46,8 @@ export function validatePreset(raw: unknown): TravelPreset | undefined {
   if (name === '') return undefined;
   if (!PRESET_MODES.includes(p.mode as number)) return undefined;
   if (!inRange(p.actuation, MIN_ACTUATION, MAX_ACTUATION)) return undefined;
-  if (!inRange(p.rtPress, MIN_SENSITIVITY, MAX_SENSITIVITY_UI) || !inRange(p.rtRelease, MIN_SENSITIVITY, MAX_SENSITIVITY_UI))
-    return undefined;
+  // Finer boards can store 0.01 mm (0.1 tenth) sensitivity; Keychron clamps to its own minimum when applying.
+  if (!inRange(p.rtPress, 0.05, MAX_SENSITIVITY_UI) || !inRange(p.rtRelease, 0.05, MAX_SENSITIVITY_UI)) return undefined;
   return { id: p.id, name, mode: p.mode as PresetMode, actuation: p.actuation, rtPress: p.rtPress, rtRelease: p.rtRelease };
 }
 
@@ -64,14 +71,17 @@ export function parsePresets(json: string | null): TravelPreset[] {
 }
 
 /**
- * Stored fields that apply a preset. The global setting stores a linked release as 0 ("same as press");
- * a key's 0 would mean "use the global value", so keys store every field. Regular presets leave the
- * rapid-trigger fields as they are, so switching back to rapid trigger later finds them unchanged.
+ * Stored fields that apply a preset on Keychron (0.1 mm integer units). The global setting stores a linked release
+ * as 0 ("same as press"); a key's 0 would mean "use the global value", so keys store every field. Regular presets
+ * leave the rapid-trigger fields as they are, so switching back to rapid trigger later finds them unchanged.
  */
 export function presetPatch(p: TravelPreset, scope: 'global' | 'keys'): TravelPatch {
-  if (p.mode === BasicMode.Regular) return { mode: p.mode, actuation: p.actuation };
-  const rtRelease = scope === 'global' && p.rtRelease === p.rtPress ? 0 : p.rtRelease;
-  return { mode: p.mode, actuation: p.actuation, rtPress: p.rtPress, rtRelease };
+  const actuation = Math.min(MAX_ACTUATION, Math.max(MIN_ACTUATION, Math.round(p.actuation)));
+  if (p.mode === BasicMode.Regular) return { mode: p.mode, actuation };
+  const rtPress = Math.min(MAX_SENSITIVITY_UI, Math.max(MIN_SENSITIVITY, Math.round(p.rtPress)));
+  const rtReleaseVal = Math.min(MAX_SENSITIVITY_UI, Math.max(MIN_SENSITIVITY, Math.round(p.rtRelease)));
+  const rtRelease = scope === 'global' && rtReleaseVal === rtPress ? 0 : rtReleaseVal;
+  return { mode: p.mode, actuation, rtPress, rtRelease };
 }
 
 export interface EffectiveTravel {
@@ -81,10 +91,13 @@ export interface EffectiveTravel {
   rtRelease?: number;
 }
 
+const sameDepth = (a: number | undefined, b: number): boolean => a !== undefined && Math.abs(a - b) < 1e-4;
+
 /** Whether the effective setting is exactly what the preset sets (RT values only count in rapid modes). */
-export function presetMatches(p: TravelPreset, cur: EffectiveTravel): boolean {
-  if (cur.mode !== p.mode || cur.actuation !== p.actuation) return false;
-  return p.mode === BasicMode.Regular || (cur.rtPress === p.rtPress && cur.rtRelease === p.rtRelease);
+export function presetMatches(p: TravelPreset, cur: EffectiveTravel, supported?: readonly BasicMode[]): boolean {
+  const targetMode = supported ? resolvePresetMode(p.mode, supported) : p.mode;
+  if (targetMode === undefined || cur.mode !== targetMode || !sameDepth(cur.actuation, p.actuation)) return false;
+  return targetMode === BasicMode.Regular || (sameDepth(cur.rtPress, p.rtPress) && sameDepth(cur.rtRelease, p.rtRelease));
 }
 
 /** A preset from the current effective setting; undefined while any field is mixed or the mode is not a preset mode. */

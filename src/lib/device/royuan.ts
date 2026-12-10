@@ -2,7 +2,7 @@
  * RongYuan boards Lodestone knows, keyed by the vendor device id the identify command returns. The USB product
  * id is shared between unrelated boards (3151:5030 is also a GamaKay TK75HE-V2), so it never picks the record.
  */
-import type { LightFlags } from '../protocol/royuan';
+import { REPORT_RATES, type LightFlags, type ReportRateHz } from '../protocol/royuan';
 import nj98cpV4 from './definitions/royuan/keydous_nj98cp_v4.json';
 import nj98cpV4sFactory from './definitions/royuan/keydous_nj98cp_v4s_factory_keymap.json';
 import { loadDefinition, type KeyboardDefinition, type ViaDefinition } from './layout';
@@ -36,6 +36,10 @@ export interface RoyuanModel {
   actuation: { min: number; max: number };
   /** Bottomed-out travel, in mm: the measured end of the switch, for drawing. */
   fullTravel: number;
+  /** Supported wired USB report rates (Hz). */
+  reportRates: readonly ReportRateHz[];
+  /** Fixed hardware matrix scan rate (Hz), when known. */
+  scanRateHz?: number;
   /** Knobs: the matrix slots turning left and right press, by encoder index of the layout. */
   encoders: readonly { ccw: number; cw: number }[];
   light: LightFlags & { brightnessMax: number; effects: readonly LightEffect[] };
@@ -74,6 +78,8 @@ const nj98cp = (deviceId: number, name: string, factoryKeymap?: FactoryKeymap): 
   actuation: { min: 0.1, max: 3.3 },
   // Bottomed-out keys read 3.5-3.7 mm on the stream (device 3793, firmware 4.11).
   fullTravel: 3.7,
+  reportRates: REPORT_RATES,
+  scanRateHz: 8000,
   encoders: [{ ccw: 114, cw: 115 }],
   // The NJ98-CP family reads flag 8 as rainbow and 7 as the colour in the packet; speed 0 is the fastest on the wire.
   light: { fixed: 7, rainbow: 8, speedMax: 4, brightnessMax: 4, effects: LIGHT_K },

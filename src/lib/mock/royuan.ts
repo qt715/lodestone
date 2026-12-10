@@ -1,7 +1,18 @@
 import { NJ98CP_V4S_FACTORY } from '../device/royuan';
 import type { FeatureTransport, InputListener } from '../hid/feature';
 import { FEATURE_REPORT_SIZE } from '../hid/feature';
-import { isWideColumn, MACRO_BYTES, MACRO_SLOTS, OP, slotOf, SLOTS, SUB_LAYERS, SWITCH, TRAVEL_REPORT_ID } from '../protocol/royuan';
+import {
+  isWideColumn,
+  MACRO_BYTES,
+  MACRO_SLOTS,
+  OP,
+  packet,
+  slotOf,
+  SLOTS,
+  SUB_LAYERS,
+  SWITCH,
+  TRAVEL_REPORT_ID,
+} from '../protocol/royuan';
 
 const PROFILES = 3;
 /** Factory switch settings of the NJ98-CP V4S, in 0.01 mm counts. */
@@ -42,6 +53,12 @@ export class MockRoyuan implements FeatureTransport {
   private readonly profiles: Profile[];
   private light = [4, 2, 2, 8, 0xb4, 0xb4, 0xb4];
   private sleep = [0x58, 0x02, 0x58, 0x02, 0xf8, 0x43, 0xf8, 0x43];
+  private reportRateCode = 0;
+  private debounce = 0;
+  private options = [0, 0, 0, 0, 0, 0, 0, 0];
+  private calMaxActive = false;
+  private calProgress = new Uint16Array(SLOTS);
+  private calTimer: ReturnType<typeof setInterval> | undefined;
   private streaming = false;
   private readonly listeners = new Set<InputListener>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -103,6 +120,7 @@ export class MockRoyuan implements FeatureTransport {
   async close(): Promise<void> {
     this.listeners.clear();
     clearInterval(this.timer);
+    clearInterval(this.calTimer);
   }
 
   private page(bytes: Uint8Array, page: number): Uint8Array {
@@ -111,22 +129,87 @@ export class MockRoyuan implements FeatureTransport {
     return out;
   }
 
-  private columnBytes(column: number): Uint8Array {
-    const values = this.column(column);
-    if (!isWideColumn(column)) return Uint8Array.from(values);
+  private u16Bytes(values: Uint16Array): Uint8Array {
     const bytes = new Uint8Array(SLOTS * 2);
     values.forEach((v, slot) => bytes.set([v & 0xff, v >> 8], slot * 2));
     return bytes;
   }
 
+  private columnBytes(column: number): Uint8Array {
+    if (column === SWITCH.CALIBRATION_PROGRESS) return this.u16Bytes(this.calProgress);
+    if (column === SWITCH.RAW_ADC) {
+      const adc = new Uint16Array(SLOTS);
+      const base = this.profiles[0].base[0];
+      for (let slot = 0; slot < SLOTS; slot++) {
+        // Active matrix slots have a non-zero factory keymap entry; return realistic ~2700 ADC resting values.
+        if (base[slot * 4] || base[slot * 4 + 1] || base[slot * 4 + 2] || base[slot * 4 + 3]) {
+          adc[slot] = 2660 + ((slot * 37) % 140);
+        }
+      }
+      return this.u16Bytes(adc);
+    }
+    const values = this.column(column);
+    if (!isWideColumn(column)) return Uint8Array.from(values);
+    return this.u16Bytes(values);
+  }
+
+  private setMaxCalibration(on: boolean): void {
+    this.calMaxActive = on;
+    clearInterval(this.calTimer);
+    if (!on) return;
+    this.calProgress.fill(0);
+    let cursor = 0;
+    this.calTimer = setInterval(() => {
+      if (!this.calMaxActive) return clearInterval(this.calTimer);
+      for (let k = 0; k < 4 && cursor < SLOTS; k++, cursor++) this.calProgress[cursor] = 350;
+    }, 150);
+  }
+
+  private resetState(): void {
+    this.profile = 0;
+    this.reportRateCode = 0;
+    this.debounce = 0;
+    this.options = [0, 0, 0, 0, 0, 0, 0, 0];
+    this.light = [4, 2, 2, 8, 0xb4, 0xb4, 0xb4];
+    this.sleep = [0x58, 0x02, 0x58, 0x02, 0xf8, 0x43, 0xf8, 0x43];
+    for (const p of this.profiles) {
+      p.base[0] = NJ98CP_V4S_FACTORY.base.slice();
+      for (let s = 1; s < SUB_LAYERS; s++) p.base[s].fill(0);
+      p.fn = NJ98CP_V4S_FACTORY.fn.slice();
+      p.columns.clear();
+    }
+  }
+
   private handle(r: Uint8Array): Uint8Array | undefined {
     switch (r[0]) {
+      case OP.RESET:
+        this.resetState();
+        return r;
       case OP.IDENTIFY:
         return Uint8Array.from({ length: FEATURE_REPORT_SIZE }, (_, i) => [OP.IDENTIFY, 0xd1, 0x0e, 0, 0, 0, 0, 0x11, 0x04][i] ?? 0);
+      case OP.REPORT_RATE_GET:
+        return Uint8Array.from({ length: FEATURE_REPORT_SIZE }, (_, i) => (i === 0 ? r[0] : i === 2 ? this.reportRateCode : 0));
+      case OP.REPORT_RATE_SET:
+        this.reportRateCode = r[2];
+        return r;
       case OP.PROFILE_GET:
         return Uint8Array.from({ length: FEATURE_REPORT_SIZE }, (_, i) => (i === 0 ? r[0] : i === 1 ? this.profile : 0));
       case OP.PROFILE_SET:
         if (r[1] < PROFILES) this.profile = r[1];
+        return r;
+      case OP.DEBOUNCE_GET:
+        return Uint8Array.from({ length: FEATURE_REPORT_SIZE }, (_, i) => (i === 0 ? r[0] : i === 1 ? this.debounce : 0));
+      case OP.DEBOUNCE_SET:
+        this.debounce = r[1];
+        return r;
+      case OP.OPTIONS_GET: {
+        const out = packet(OP.OPTIONS_GET, this.options.slice(0, 6));
+        out[8] = this.options[6] ?? 0;
+        out[9] = this.options[7] ?? 0;
+        return out;
+      }
+      case OP.OPTIONS_SET:
+        this.options = [r[1], r[2], r[3], r[4], r[5], r[6], r[8], r[9]];
         return r;
       case OP.KEYMAP_GET:
         return r[2] === 0xff && r[4] < SUB_LAYERS ? this.page(this.layer('base', r[1], r[4]), r[3]) : new Uint8Array(FEATURE_REPORT_SIZE);
@@ -196,6 +279,11 @@ export class MockRoyuan implements FeatureTransport {
         return r;
       case OP.TRAVEL_STREAM:
         this.setStreaming(r[1] !== 0);
+        return r;
+      case OP.CAL_ZERO:
+        return r;
+      case OP.CAL_MAX:
+        this.setMaxCalibration(r[1] !== 0);
         return r;
       case OP.CLOCK:
         return r;

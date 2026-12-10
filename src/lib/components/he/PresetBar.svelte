@@ -1,20 +1,23 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { BasicMode } from '../../protocol/analog';
-  import { formatTravel } from '../../state/appearance.svelte';
-  import { PRESET_NAME_MAX, presetFrom, presetMatches, type EffectiveTravel, type TravelPreset } from './presets';
+  import { BasicMode, FULL_TRAVEL } from '../../protocol/analog';
+  import { appearance } from '../../state/appearance.svelte';
+  import { PRESET_NAME_MAX, presetFrom, presetMatches, resolvePresetMode, type EffectiveTravel, type TravelPreset } from './presets';
   import { presets } from './presets.svelte';
   import { MODE_LABEL } from './travel';
+  import { formatTravelValue } from './vertical';
 
   interface Props {
     /** Modes the keyboard accepts; presets needing another are disabled. */
     modes: BasicMode[];
     /** Effective setting of the current target. */
     current: EffectiveTravel;
+    span?: number;
+    step?: number;
     onapply: (p: TravelPreset) => Promise<unknown>;
   }
 
-  let { modes, current, onapply }: Props = $props();
+  let { modes, current, span = FULL_TRAVEL, step = 1, onapply }: Props = $props();
 
   let naming = $state(false);
   let name = $state('');
@@ -22,17 +25,22 @@
   let input = $state<HTMLInputElement>();
 
   const savable = $derived(presetFrom('current', 'current', current) !== undefined);
+  const fmt = (u: number) => formatTravelValue(u, appearance.travelUnit, span, Number.isInteger(u) ? 1 : Math.min(step, 0.1));
 
-  const summary = (p: TravelPreset) =>
-    p.mode === BasicMode.Regular
-      ? formatTravel(p.actuation)
-      : `${formatTravel(p.actuation)} · ${p.mode === BasicMode.RapidContinuous ? 'CRT' : 'RT'} ${formatTravel(p.rtPress)}${
-          p.rtRelease === p.rtPress ? '' : `/${formatTravel(p.rtRelease)}`
+  const summary = (p: TravelPreset) => {
+    const resolved = resolvePresetMode(p.mode, modes) ?? p.mode;
+    return resolved === BasicMode.Regular
+      ? fmt(p.actuation)
+      : `${fmt(p.actuation)} · ${resolved === BasicMode.RapidContinuous ? 'CRT' : 'RT'} ${fmt(p.rtPress)}${
+          p.rtRelease === p.rtPress ? '' : `/${fmt(p.rtRelease)}`
         }`;
+  };
 
   async function apply(p: TravelPreset) {
+    const resolved = resolvePresetMode(p.mode, modes);
+    if (!resolved) return;
     busy = p.id;
-    await onapply(p);
+    await onapply(resolved === p.mode ? p : { ...p, mode: resolved });
     busy = null;
   }
 
@@ -53,14 +61,15 @@
 <div class="presets">
   <div class="chips" role="group" aria-label="Presets">
     {#each presets.all as p (p.id)}
-      {@const active = presetMatches(p, current)}
+      {@const resolved = resolvePresetMode(p.mode, modes)}
+      {@const active = presetMatches(p, current, modes)}
       <span class="preset" class:active class:custom={!p.builtin}>
         <button
           type="button"
           class="apply"
           aria-pressed={active}
-          disabled={busy !== null || !modes.includes(p.mode)}
-          title={modes.includes(p.mode) ? `${MODE_LABEL[p.mode]}, ${summary(p)}` : `${MODE_LABEL[p.mode]} needs newer firmware`}
+          disabled={busy !== null || resolved === undefined}
+          title={resolved !== undefined ? `${MODE_LABEL[resolved]}, ${summary(p)}` : `${MODE_LABEL[p.mode]} needs newer firmware`}
           onclick={() => apply(p)}
         >
           <span class="name">{p.name}</span>

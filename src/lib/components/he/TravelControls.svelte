@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { BasicMode } from '../../protocol/analog';
-  import { formatTravel } from '../../state/appearance.svelte';
+  import { BasicMode, FULL_TRAVEL } from '../../protocol/analog';
+  import { appearance } from '../../state/appearance.svelte';
   import PresetBar from './PresetBar.svelte';
   import type { TravelPreset } from './presets';
   import SwitchView from './SwitchView.svelte';
@@ -16,23 +16,41 @@
     thresholds,
     type TravelField,
   } from './travel';
+  import { formatTravelValue, STEP } from './vertical';
 
   interface Props {
     modes: BasicMode[];
-    /** Effective values; undefined = differs across the selection. */
+    /** Effective values in 0.1 mm; undefined = differs across the selection. */
     mode: BasicMode | undefined;
     actuation: number | undefined;
     rtPress: number | undefined;
     rtRelease: number | undefined;
     linked: boolean;
     inherits?: Record<TravelField, boolean>;
+    /** Full travel (0.1 mm) and quantisation step (0.1 mm); defaults fit Keychron 4.0 mm / 0.1 mm. */
+    span?: number;
+    step?: number;
+    actuationMin?: number;
+    actuationMax?: number;
+    sensitivityMin?: number;
+    sensitivityMax?: number;
+    /** Optional configurable bottom dead zone (0.1 mm from the bottom), for boards that expose it. */
+    bottomDeadZone?: number | undefined;
+    bottomDeadZoneMax?: number;
+    bottomDeadZoneHint?: string;
+    onbottomdeadzone?: (v: number) => Promise<unknown>;
+    /** Draw the fixed regular-mode release hysteresis mark (Keychron's 0.3 mm). */
+    showRelease?: boolean;
+    /** Whether `live.pressed` comes from the keyboard (false on travel-only streams). */
+    livePressedKnown?: boolean;
+    disabled?: boolean;
     /** Live travel of the one selected key; null when not polling. */
     live?: LiveReading | null;
     /** What the live readout shows, e.g. the key's legend; or why there is none. */
     liveStatus?: string;
     onmode: (mode: BasicMode) => Promise<unknown>;
     onactuation: (v: number) => Promise<unknown>;
-    onpress: (v: number) => Promise<unknown>;
+    onpress: (v: number, linked: boolean) => Promise<unknown>;
     onrelease: (v: number) => Promise<unknown>;
     /** Linking sends release = press; unlinking only lets the release slider move on its own. */
     onlink: () => Promise<unknown>;
@@ -47,6 +65,19 @@
     rtRelease,
     linked,
     inherits,
+    span = FULL_TRAVEL,
+    step = STEP,
+    actuationMin = MIN_ACTUATION,
+    actuationMax = MAX_ACTUATION,
+    sensitivityMin = MIN_SENSITIVITY,
+    sensitivityMax = MAX_SENSITIVITY_UI,
+    bottomDeadZone,
+    bottomDeadZoneMax = 10,
+    bottomDeadZoneHint = 'Ignores rapid-trigger reversals within this distance of bottom-out.',
+    onbottomdeadzone,
+    showRelease = true,
+    livePressedKnown = true,
+    disabled = false,
     live = null,
     liveStatus,
     onmode,
@@ -63,6 +94,7 @@
   let actDraft = $state<number | null>(null);
   let pressDraft = $state<number | null>(null);
   let releaseDraft = $state<number | null>(null);
+  let deadZoneDraft = $state<number | null>(null);
   let hover = $state<number | null>(null);
   let pendingMode = $state<BasicMode | null>(null);
   // Unlinking is a view state until a release value is actually sent.
@@ -73,26 +105,42 @@
   const act = $derived(actDraft ?? actuation);
   const press = $derived(pressDraft ?? (showLinked ? releaseDraft : null) ?? rtPress);
   const release = $derived(showLinked ? (releaseDraft ?? pressDraft ?? rtPress) : (releaseDraft ?? rtRelease));
+  const deadZone = $derived(deadZoneDraft ?? bottomDeadZone);
   const t = $derived(act === undefined ? undefined : thresholds(shownMode, act));
+  const fmt = (u: number) => formatTravelValue(u, appearance.travelUnit, span, step);
 
   /** Hovering or dragging the actuation track previews that depth on the switch; otherwise it follows the live key. */
   const preview = $derived(hover ?? actDraft);
   const position = $derived(preview ?? live?.travel ?? 0);
-  const pressed = $derived(preview !== null ? act !== undefined && preview >= act : (live?.pressed ?? false));
+  const pressed = $derived(
+    preview !== null
+      ? act !== undefined && preview >= act
+      : livePressedKnown
+        ? (live?.pressed ?? false)
+        : act !== undefined && position >= act,
+  );
 
   const actMarks = $derived.by((): TrackMark[] => {
     if (!t) return [];
     if (t.reset !== undefined && shownMode === BasicMode.Rapid)
       return [{ at: t.reset, dashed: true, title: 'Rapid trigger resets above this' }];
-    if (t.reset === undefined) return [{ at: t.release, dashed: true, title: 'Releases above this' }];
+    if (t.reset === undefined && showRelease) return [{ at: t.release, dashed: true, title: 'Releases above this' }];
     return [];
   });
   const actBands = $derived.by((): TrackBand[] => {
-    if (!t) return [];
     const out: TrackBand[] = [];
-    if (t.topDeadZone) out.push({ from: 0, to: t.topDeadZone, tone: 'hatch', title: 'Top dead zone' });
-    if (t.bottomDeadZone !== undefined)
-      out.push({ from: t.bottomDeadZone, to: 40, tone: 'hatch', title: 'Releases are ignored this deep' });
+    if (t?.topDeadZone) out.push({ from: 0, to: t.topDeadZone, tone: 'hatch', title: 'Top dead zone' });
+    if (onbottomdeadzone !== undefined) {
+      if (deadZone !== undefined && deadZone > 0)
+        out.push({
+          from: Math.max(0, span - deadZone),
+          to: span,
+          tone: 'hatch',
+          title: 'Bottom dead zone: rapid trigger ignores movement here',
+        });
+    } else if (t?.bottomDeadZone !== undefined) {
+      out.push({ from: t.bottomDeadZone, to: span, tone: 'hatch', title: 'Releases are ignored this deep' });
+    }
     return out;
   });
 
@@ -133,13 +181,14 @@
   };
 
   async function pick(m: BasicMode) {
-    if (m === mode) return;
+    if (disabled || m === mode) return;
     pendingMode = m;
     await onmode(m);
     pendingMode = null;
   }
 
   async function toggleLink() {
+    if (disabled) return;
     if (showLinked) {
       unlinked = true;
       return;
@@ -148,8 +197,13 @@
     await onlink();
   }
 
+  async function settlePress(v: number) {
+    await onpress(v, showLinked);
+    unlinked = false;
+  }
+
   async function settleRelease(v: number) {
-    if (showLinked) return onpress(v);
+    if (showLinked) return onpress(v, true);
     await onrelease(v);
     unlinked = false;
   }
@@ -157,12 +211,14 @@
   const explain = $derived.by(() => {
     if (act === undefined || shownMode === undefined || !t)
       return 'The selected keys have different settings; changing one sets it on all of them.';
-    const a = formatTravel(act);
-    if (!isRapid(shownMode)) return `Presses at ${a} and releases once the key rises above ${formatTravel(t.release)}.`;
-    const lift = release === undefined ? 'a lift' : `rising ${formatTravel(release)}`;
-    const push = press === undefined ? 'a push' : `falling ${formatTravel(press)}`;
-    const end = shownMode === BasicMode.RapidContinuous ? 'the key is back at the top' : `it rises above ${formatTravel(t.reset!)}`;
-    return `Presses at ${a}, then releases after ${lift} and presses again after ${push}, until ${end}.`;
+    const a = fmt(act);
+    if (!isRapid(shownMode))
+      return showRelease ? `Presses at ${a} and releases once the key rises above ${fmt(t.release)}.` : `Presses at ${a}.`;
+    const lift = release === undefined ? 'a lift' : `rising ${fmt(release)}`;
+    const push = press === undefined ? 'a push' : `falling ${fmt(press)}`;
+    const end = shownMode === BasicMode.RapidContinuous ? 'the key is back at the top' : `it rises above ${fmt(t.reset!)}`;
+    const dz = onbottomdeadzone && deadZone ? ` Ignores movement within ${fmt(deadZone)} of the bottom.` : '';
+    return `Presses at ${a}, then releases after ${lift} and presses again after ${push}, until ${end}.${dz}`;
   });
 </script>
 
@@ -177,7 +233,7 @@
       {#each modes as m (m)}
         {@const info = MODE_INFO[m]}
         <label class="mode-card" class:checked={shownMode === m}>
-          <input type="radio" name="{id}-mode" value={m} checked={shownMode === m} onchange={() => pick(m)} />
+          <input type="radio" name="{id}-mode" value={m} checked={shownMode === m} {disabled} onchange={() => pick(m)} />
           <svg class="mode-art" viewBox="0 0 72 34" aria-hidden="true">
             <line class="art-act" x1="0" x2="72" y1="16" y2="16" />
             {#if info}
@@ -197,7 +253,7 @@
 
     <div class="group">
       <h3>Presets</h3>
-      <PresetBar {modes} current={{ mode, actuation, rtPress, rtRelease }} onapply={onpreset} />
+      <PresetBar {modes} {span} {step} current={{ mode, actuation, rtPress, rtRelease }} onapply={onpreset} />
     </div>
   </div>
 
@@ -207,24 +263,37 @@
         <div class="col-head">
           <span class="col-title">Switch</span>
           {#if live}
-            <span class="live-read" class:on={live.pressed}>
+            <span class="live-read" class:on={livePressedKnown ? live.pressed : pressed}>
               <span class="dot" aria-hidden="true"></span>
-              <span class="mono">{formatTravel(live.travel)}</span>
-              {live.pressed ? 'pressed' : 'released'}
+              <span class="mono">{fmt(live.travel)}</span>
+              {#if livePressedKnown}{live.pressed ? 'pressed' : 'released'}{/if}
             </span>
           {:else if liveStatus}
             <span class="live-status">{liveStatus}</span>
           {/if}
         </div>
-        <SwitchView {position} {pressed} mode={shownMode} actuation={act} height={TRACK_H} />
+        <SwitchView
+          {position}
+          {pressed}
+          mode={shownMode}
+          actuation={act}
+          {span}
+          {step}
+          bottomDeadZone={onbottomdeadzone !== undefined ? (deadZone ?? 0) : undefined}
+          {showRelease}
+          height={TRACK_H}
+        />
       </div>
 
       <VerticalTravel
         label="Actuation point"
         value={actuation}
-        min={MIN_ACTUATION}
-        max={MAX_ACTUATION}
+        min={actuationMin}
+        max={actuationMax}
+        {span}
+        {step}
         inherited={inherits?.actuation}
+        {disabled}
         ruler="labels"
         height={TRACK_H}
         marks={actMarks}
@@ -240,12 +309,15 @@
           <VerticalTravel
             label="Press"
             value={showLinked ? (releaseDraft ?? rtPress) : rtPress}
-            min={MIN_SENSITIVITY}
-            max={MAX_SENSITIVITY_UI}
+            min={sensitivityMin}
+            max={sensitivityMax}
+            {span}
+            {step}
             inherited={inherits?.rtPress}
+            {disabled}
             height={TRACK_H}
             bind:draft={pressDraft}
-            onsettle={onpress}
+            onsettle={settlePress}
           />
           <div class="link-col" class:linked={showLinked}>
             <span class="link-line" aria-hidden="true"></span>
@@ -254,6 +326,7 @@
               class="link"
               aria-pressed={showLinked}
               aria-label="Release uses the press sensitivity"
+              {disabled}
               title={showLinked
                 ? 'Linked: release uses the press sensitivity. Click to set it separately.'
                 : 'Use the press sensitivity for release too'}
@@ -274,14 +347,35 @@
           <VerticalTravel
             label="Release"
             value={showLinked ? (pressDraft ?? rtPress) : rtRelease}
-            min={MIN_SENSITIVITY}
-            max={MAX_SENSITIVITY_UI}
+            min={sensitivityMin}
+            max={sensitivityMax}
+            {span}
+            {step}
             inherited={showLinked ? inherits?.rtPress : inherits?.rtRelease}
+            {disabled}
             height={TRACK_H}
             bind:draft={releaseDraft}
             onsettle={settleRelease}
           />
           <p class="rt-caption">Rapid trigger sensitivity: how far the key moves before it presses or releases again.</p>
+        </div>
+      {/if}
+
+      {#if onbottomdeadzone}
+        <div class="dz">
+          <VerticalTravel
+            label="Bottom dead zone"
+            value={bottomDeadZone}
+            min={0}
+            max={bottomDeadZoneMax}
+            span={bottomDeadZoneMax}
+            {step}
+            {disabled}
+            height={TRACK_H}
+            bind:draft={deadZoneDraft}
+            onsettle={onbottomdeadzone}
+          />
+          <p class="dz-caption">{bottomDeadZoneHint}</p>
         </div>
       {/if}
     </div>
@@ -482,12 +576,23 @@
     column-gap: 4px;
     row-gap: 8px;
   }
-  .rt-caption {
-    grid-column: 1 / -1;
+  .rt-caption,
+  .dz-caption {
     margin: 0;
-    max-width: 22ch;
     font-size: 11px;
     color: var(--fg-muted);
+  }
+  .rt-caption {
+    grid-column: 1 / -1;
+    max-width: 22ch;
+  }
+  .dz {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .dz-caption {
+    max-width: 16ch;
   }
   .link-col {
     display: flex;

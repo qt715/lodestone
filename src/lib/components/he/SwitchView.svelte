@@ -1,8 +1,8 @@
 <script lang="ts">
   import { BasicMode, FULL_TRAVEL } from '../../protocol/analog';
-  import { formatTravel } from '../../state/appearance.svelte';
+  import { appearance } from '../../state/appearance.svelte';
   import { thresholds } from './travel';
-  import { unitsToY } from './vertical';
+  import { formatTravelValue, STEP, unitsToY } from './vertical';
 
   interface Props {
     /** Where the keycap is drawn (0.1 mm): the hovered or dragged depth, else the live travel, else rest. */
@@ -12,11 +12,19 @@
     mode: BasicMode | undefined;
     /** undefined when the selection disagrees: no thresholds are drawn. */
     actuation: number | undefined;
+    /** Full travel in 0.1 mm units. */
+    span?: number;
+    /** Formatting step in 0.1 mm units. */
+    step?: number;
+    /** Configurable bottom dead zone thickness (0.1 mm from the bottom); overrides firmware default when set. */
+    bottomDeadZone?: number;
+    /** Draw the regular-mode release line (Keychron's 0.3 mm hysteresis). */
+    showRelease?: boolean;
     /** Same px height as the travel tracks beside it, so depths line up across the row. */
     height: number;
   }
 
-  let { position, pressed, mode, actuation, height }: Props = $props();
+  let { position, pressed, mode, actuation, span = FULL_TRAVEL, step = STEP, bottomDeadZone, showRelease = true, height }: Props = $props();
 
   const W = 150;
   const CAP_H = 30;
@@ -27,7 +35,7 @@
   const HOUSING_H = 26;
   const COILS = 9;
 
-  const y = (units: number) => unitsToY(units, height);
+  const y = (units: number) => unitsToY(units, height, span);
   const cx = CAP_X + CAP_W / 2;
   const capTop = $derived(y(position));
   const capBottom = $derived(capTop + CAP_H);
@@ -35,6 +43,10 @@
   const total = $derived(housingTop + HOUSING_H + 18);
   const t = $derived(actuation === undefined ? undefined : thresholds(mode, actuation));
   const rapid = $derived(t?.reset !== undefined);
+  const bottomEdge = $derived(
+    bottomDeadZone !== undefined ? (bottomDeadZone > 0 ? Math.max(0, span - bottomDeadZone) : undefined) : t?.bottomDeadZone,
+  );
+  const fmt = (u: number) => formatTravelValue(u, appearance.travelUnit, span, step);
 
   const spring = $derived.by(() => {
     const top = capBottom + 2;
@@ -53,7 +65,7 @@
   const lines = $derived.by((): Line[] => {
     if (actuation === undefined || !t) return [];
     const out: Line[] = [{ at: actuation, label: 'Actuation', kind: 'act' }];
-    if (!rapid) out.push({ at: t.release, label: 'Release', kind: 'release' });
+    if (!rapid && showRelease) out.push({ at: t.release, label: 'Release', kind: 'release' });
     else if (mode === BasicMode.Rapid && t.reset !== undefined) out.push({ at: t.reset, label: 'RT reset', kind: 'release' });
     return out;
   });
@@ -61,7 +73,7 @@
   /** Line and zone labels in priority order; one that would overlap a label already placed is left out. */
   const labels = $derived.by(() => {
     const candidates: { y: number; text: string; kind: string }[] = lines.map((l) => ({ y: y(l.at) - 4, text: l.label, kind: l.kind }));
-    if (t?.bottomDeadZone !== undefined) candidates.push({ y: y(t.bottomDeadZone) - 4, text: 'No release', kind: 'zone' });
+    if (bottomEdge !== undefined) candidates.push({ y: y(bottomEdge) - 4, text: 'No release', kind: 'zone' });
     if (t?.topDeadZone) candidates.push({ y: y(t.topDeadZone) + 11, text: 'Top dead zone', kind: 'zone' });
     const placed: typeof candidates = [];
     for (const c of candidates) if (placed.every((p) => Math.abs(p.y - c.y) >= 11)) placed.push(c);
@@ -71,12 +83,14 @@
   const description = $derived(
     actuation === undefined
       ? 'Switch side view; the selected keys have different actuation points.'
-      : `Switch side view at ${formatTravel(position)}: actuates at ${formatTravel(actuation)}${
+      : `Switch side view at ${fmt(position)}: actuates at ${fmt(actuation)}${
           mode === BasicMode.RapidContinuous
             ? ', continuous rapid trigger until the key is back at the top'
             : rapid
-              ? `, rapid trigger until it rises above ${formatTravel(t!.reset!)}`
-              : `, releases above ${formatTravel(t!.release)}`
+              ? `, rapid trigger until it rises above ${fmt(t!.reset!)}`
+              : showRelease
+                ? `, releases above ${fmt(t!.release)}`
+                : ''
         }.`,
   );
 </script>
@@ -86,12 +100,13 @@
   {#if t?.topDeadZone !== undefined}
     <rect class="hatch" x="0" y="0" width={W} height={y(t.topDeadZone)} />
   {/if}
-  {#if t?.bottomDeadZone !== undefined}
-    <rect class="hatch" x="0" y={y(t.bottomDeadZone)} width={W} height={y(FULL_TRAVEL) - y(t.bottomDeadZone)} />
+  {#if bottomEdge !== undefined}
+    <rect class="hatch" x="0" y={y(bottomEdge)} width={W} height={y(span) - y(bottomEdge)} />
   {/if}
-  {#if t?.rapidFrom !== undefined && t.bottomDeadZone !== undefined}
-    <rect class="rt-zone" x={W - 4} y={y(t.rapidFrom)} width="3" height={y(t.bottomDeadZone) - y(t.rapidFrom)} rx="1.5" />
-    <text class="rt-label" x={W - 9} y={(y(t.rapidFrom) + y(t.bottomDeadZone)) / 2} text-anchor="end">Rapid trigger</text>
+  {#if t?.rapidFrom !== undefined}
+    {@const rtBottom = bottomEdge ?? span}
+    <rect class="rt-zone" x={W - 4} y={y(t.rapidFrom)} width="3" height={Math.max(0, y(rtBottom) - y(t.rapidFrom))} rx="1.5" />
+    <text class="rt-label" x={W - 9} y={(y(t.rapidFrom) + y(rtBottom)) / 2} text-anchor="end">Rapid trigger</text>
   {/if}
 
   <!-- Stem and spring between the cap and the housing. -->

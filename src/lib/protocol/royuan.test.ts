@@ -6,15 +6,19 @@ import { decodeMacro, encodeMacro, MacroMode, type Macro } from './royuan-macros
 import {
   decodeDksAction,
   decodeLight,
+  decodeOptions,
   encodeDksAction,
+  encodeReportRate,
   entryAt,
   KeyKind,
+  optionsPacket,
   pictureAnnouncePacket,
   picturePixels,
   lightPacket,
   MODE_RAPID_TRIGGER,
   packet,
   parseTravel,
+  REPORT_RATES,
   RoyuanApi,
   slotOf,
   SWITCH,
@@ -305,5 +309,99 @@ describe('dropped key settings', () => {
 
   test('a batch dropped twice is reported, not assumed', async () => {
     await expect(write(new RoyuanApi(new Dropping(2)))).rejects.toThrow('did not take');
+  });
+});
+describe('input settings, calibration and reset', () => {
+  test('report rate round-trips every supported rate and rejects unknown values', async () => {
+    const api = new RoyuanApi(new MockRoyuan());
+    expect(await api.getReportRate()).toBe(8000);
+    for (const hz of REPORT_RATES) {
+      await api.setReportRate(hz);
+      expect(await api.getReportRate()).toBe(hz);
+    }
+    expect(() => encodeReportRate(3000)).toThrow('unsupported report rate');
+  });
+
+  test('debounce round-trips and clamps to 0..255 ms', async () => {
+    const api = new RoyuanApi(new MockRoyuan());
+    expect(await api.getDebounce()).toBe(0);
+    await api.setDebounce(8);
+    expect(await api.getDebounce()).toBe(8);
+    await api.setDebounce(-3);
+    expect(await api.getDebounce()).toBe(0);
+  });
+
+  test('options preserve untouched OS/profile/lock bytes across Bit7 checksum layout', async () => {
+    const opts = {
+      fnOs: 1,
+      fnProfile: 2,
+      antiMistouch: true,
+      rtStability: 75,
+      swapWasd: true,
+      winLock: true,
+      altTabLock: true,
+      altF4Lock: true,
+    };
+    const pkt = optionsPacket(opts);
+    expect(head(pkt, 10)).toEqual([0x09, 1, 2, 1, 3, 1, 1, pkt[7], 1, 1]);
+    expect(decodeOptions(pkt)).toEqual(opts);
+
+    const api = new RoyuanApi(new MockRoyuan());
+    await api.setOptions(opts);
+    expect(await api.getOptions()).toEqual(opts);
+  });
+
+  test('calibration commands and progress readback guard against echoed empty pages', async () => {
+    class EchoCalibration extends MockRoyuan {
+      override async receiveFeature(): Promise<Uint8Array> {
+        const last = this.sent.at(-1);
+        if (last && last[0] === 0xe5 && last[1] === SWITCH.CALIBRATION_PROGRESS) return last.slice();
+        return super.receiveFeature();
+      }
+    }
+    const echoApi = new RoyuanApi(new EchoCalibration());
+    const empty = await echoApi.readCalibrationProgress();
+    expect(Array.from(empty).every((v) => v === 0)).toBe(true);
+
+    const board = new MockRoyuan();
+    const api = new RoyuanApi(board);
+    try {
+      await api.setZeroCalibration(true);
+      await api.setZeroCalibration(false);
+      await api.setMaxCalibration(true);
+      await new Promise((r) => setTimeout(r, 220));
+      const progress = await api.readCalibrationProgress();
+      expect(progress[0]).toBeGreaterThanOrEqual(300);
+      await api.setMaxCalibration(false);
+    } finally {
+      await board.close();
+    }
+  });
+
+  test('raw ADC reports resting readings on active slots and zero on unused slots', async () => {
+    const api = new RoyuanApi(new MockRoyuan());
+    const adc = await api.readRawAdc();
+    expect(adc[0]).toBeGreaterThan(2000);
+    expect(adc[127]).toBe(0);
+  });
+
+  test('factory reset restores defaults', async () => {
+    const api = new RoyuanApi(new MockRoyuan());
+    await api.setReportRate(500);
+    await api.setDebounce(5);
+    await api.setOptions({
+      fnOs: 0,
+      fnProfile: 0,
+      antiMistouch: true,
+      rtStability: 100,
+      swapWasd: true,
+      winLock: false,
+      altTabLock: false,
+      altF4Lock: false,
+    });
+    await api.factoryReset();
+    expect(await api.getReportRate()).toBe(8000);
+    expect(await api.getDebounce()).toBe(0);
+    expect((await api.getOptions()).antiMistouch).toBe(false);
   });
 });

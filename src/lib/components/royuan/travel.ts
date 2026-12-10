@@ -14,7 +14,8 @@ export const rapidOf = (mode: number): boolean => (mode & MODE_RAPID_TRIGGER) !=
 export const isPlain = (table: SwitchTable, slot: number): boolean => kindOf(table[SWITCH.MODE][slot]) === 0;
 
 export const toCounts = (mm: number, unitMm: number): number => Math.round(mm / unitMm);
-export const toTenths = (counts: number, unitMm: number): number => counts * unitMm * 10;
+export const toTenths = (counts: number, unitMm: number): number => Number((counts * unitMm * 10).toFixed(4));
+export const fromTenths = (tenths: number, unitMm: number): number => Math.round(tenths / 10 / unitMm);
 export const toDisplay = (counts: number, unitMm: number, fullTravel: number, unit: TravelUnit): number =>
   unit === 'percent' ? (counts * unitMm * 100) / fullTravel : counts * unitMm;
 export const formatDepth = (counts: number, unitMm: number, fullTravel: number, unit: TravelUnit): string =>
@@ -32,7 +33,11 @@ export function fromDisplay(
 }
 
 export type DepthColumn = typeof SWITCH.ACTUATION | typeof SWITCH.RT_PRESS | typeof SWITCH.RT_RELEASE | typeof SWITCH.BOTTOM_DEAD_ZONE;
-export type SwitchEdit = { column: DepthColumn; value: number; linked?: boolean } | { rapid: boolean } | { link: true };
+export type SwitchEdit =
+  | { column: DepthColumn; value: number; linked?: boolean }
+  | { rapid: boolean }
+  | { link: true }
+  | { preset: { rapid: boolean; actuation: number; press?: number; release?: number } };
 
 function sensitivity(counts: number): number {
   // A factory value of zero is clamped by the apply step; present its effective minimum.
@@ -70,6 +75,13 @@ export function planWrites(table: SwitchTable, slots: readonly number[], edit: S
       put(SWITCH.MODE, slot, edit.rapid ? mode | MODE_RAPID_TRIGGER : mode & ~MODE_RAPID_TRIGGER);
     } else if ('link' in edit) {
       put(SWITCH.RT_RELEASE, slot, sensitivity(table[SWITCH.RT_PRESS][slot]));
+    } else if ('preset' in edit) {
+      const { rapid, actuation, press, release } = edit.preset;
+      const mode = table[SWITCH.MODE][slot];
+      put(SWITCH.MODE, slot, rapid ? mode | MODE_RAPID_TRIGGER : mode & ~MODE_RAPID_TRIGGER);
+      put(SWITCH.ACTUATION, slot, actuation);
+      if (rapid && press !== undefined) put(SWITCH.RT_PRESS, slot, sensitivity(press));
+      if (rapid && release !== undefined) put(SWITCH.RT_RELEASE, slot, sensitivity(release));
     } else {
       put(edit.column, slot, edit.value);
       if (edit.linked && (edit.column === SWITCH.RT_PRESS || edit.column === SWITCH.RT_RELEASE)) {

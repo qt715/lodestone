@@ -14,6 +14,7 @@
   import Appearance from './lib/panels/Appearance.svelte';
   import RoyuanPerformance from './lib/panels/royuan/Performance.svelte';
   import RoyuanLiveTravel from './lib/panels/royuan/LiveTravel.svelte';
+  import RoyuanCalibration from './lib/panels/royuan/Calibration.svelte';
   import RoyuanLighting from './lib/panels/royuan/Lighting.svelte';
   import RoyuanSettings from './lib/panels/royuan/Settings.svelte';
   import RoyuanAdvanced from './lib/panels/royuan/Advanced.svelte';
@@ -54,6 +55,14 @@
     { id: 'live', label: 'Live travel', group: 'Hall effect', icon: 'live', component: LiveTravel, available: hasAnalog },
     { id: 'live', label: 'Live travel', group: 'Hall effect', icon: 'live', component: RoyuanLiveTravel, available: isRoyuan },
     { id: 'calibration', label: 'Calibration', group: 'Hall effect', icon: 'calibration', component: Calibration, available: hasAnalog },
+    {
+      id: 'calibration',
+      label: 'Calibration',
+      group: 'Hall effect',
+      icon: 'calibration',
+      component: RoyuanCalibration,
+      available: isRoyuan,
+    },
     { id: 'keymap', label: 'Keymap', group: 'Keyboard', icon: 'keymap', component: Keymap },
     { id: 'macros', label: 'Macros', group: 'Keyboard', icon: 'macros', component: Macros, available: isVia },
     { id: 'macros', label: 'Macros', group: 'Keyboard', icon: 'macros', component: RoyuanMacros, available: isRoyuan },

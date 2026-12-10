@@ -2,9 +2,9 @@
   import { onMount } from 'svelte';
   import { MAX_MINUTES, timerMinutes, timerSeconds } from '../../components/royuan/settings/timers';
   import { hex } from '../../hid/transport';
-  import type { SleepTimers } from '../../protocol/royuan';
+  import { RT_STABILITY_STEPS, type KeyboardOptions, type ReportRateHz, type SleepTimers } from '../../protocol/royuan';
   import { keyboard } from '../../state/keyboard.svelte';
-  import { attempt, run } from '../../state/toast.svelte';
+  import { attempt, run, toasts } from '../../state/toast.svelte';
 
   const connected = keyboard.royuan!;
   const { api, model, deviceId, firmware } = connected;
@@ -15,10 +15,19 @@
     { key: 'deepBluetooth', label: 'Bluetooth deep sleep' },
     { key: 'deepWireless', label: '2.4 GHz deep sleep' },
   ];
+
+  let reportRate = $state<ReportRateHz>();
+  let debounce = $state<number>();
+  let options = $state<KeyboardOptions>();
   let timers = $state<SleepTimers>();
   let loading = $state(true);
+  let savingRate = $state(false);
+  let savingDebounce = $state(false);
+  let savingOptions = $state(false);
   let savingSleep = $state(false);
   let savingProfile = $state(false);
+  let confirmReset = $state(false);
+  let resetting = $state(false);
 
   onMount(() => {
     void load();
@@ -26,8 +35,48 @@
 
   async function load() {
     loading = true;
-    timers = await attempt('Read sleep timers', () => api.getSleep());
+    await connected.operation(async () => {
+      reportRate = await attempt('Read USB report rate', () => api.getReportRate());
+      debounce = await attempt('Read debounce', () => api.getDebounce());
+      options = await attempt('Read keyboard options', () => api.getOptions());
+      timers = await attempt('Read sleep timers', () => api.getSleep());
+    });
     loading = false;
+  }
+
+  async function updateRate(select: HTMLSelectElement) {
+    const hz = Number(select.value) as ReportRateHz;
+    if (savingRate || hz === reportRate) return;
+    savingRate = true;
+    const ok = await run('Set USB report rate', () => connected.operation(() => api.setReportRate(hz)));
+    if (ok) reportRate = hz;
+    else if (reportRate !== undefined) select.value = String(reportRate);
+    savingRate = false;
+  }
+
+  async function updateDebounce(input: HTMLInputElement) {
+    if (debounce === undefined || savingDebounce) return;
+    const value = Math.min(50, Math.max(0, Math.round(input.valueAsNumber)));
+    if (!Number.isFinite(value)) {
+      input.value = String(debounce);
+      return;
+    }
+    if (value !== debounce) {
+      savingDebounce = true;
+      const ok = await run('Set debounce', () => connected.operation(() => api.setDebounce(value)));
+      if (ok) debounce = value;
+      savingDebounce = false;
+    }
+    input.value = String(debounce);
+  }
+
+  async function updateOptions(patch: Partial<KeyboardOptions>) {
+    if (!options || savingOptions) return;
+    const next: KeyboardOptions = { ...options, ...patch };
+    savingOptions = true;
+    const ok = await run('Save keyboard options', () => connected.operation(() => api.setOptions(next)));
+    if (ok) options = next;
+    savingOptions = false;
   }
 
   async function updateTimer(field: keyof SleepTimers, input: HTMLInputElement) {
@@ -40,7 +89,7 @@
     if (seconds !== timers[field]) {
       const next = { ...timers, [field]: seconds };
       savingSleep = true;
-      if (await run('Set sleep timers', () => api.setSleep(next))) timers = next;
+      if (await run('Set sleep timers', () => connected.operation(() => api.setSleep(next)))) timers = next;
       savingSleep = false;
     }
     input.value = String(timerMinutes(timers[field]));
@@ -59,6 +108,19 @@
     if (!switched) input.value = String(keyboard.royuanProfile);
     savingProfile = false;
   }
+
+  async function doFactoryReset() {
+    if (resetting) return;
+    resetting = true;
+    confirmReset = false;
+    const ok = await run('Factory reset', () => connected.operation(() => api.factoryReset()));
+    if (ok) {
+      toasts.push('Factory reset sent; reloading keyboard settings', 'success');
+      if (keyboard.royuan === connected) keyboard.royuanProfile = 0;
+      await load();
+    }
+    resetting = false;
+  }
 </script>
 
 <section class="panel">
@@ -66,23 +128,29 @@
     <h1>Settings</h1>
     <span class="chip">{keyboard.royuanMock ? 'Demo device' : 'Connected device'}</span>
   </header>
+
   <div class="cards">
-    <section class="card">
-      <h2>Device information</h2>
-      <dl>
-        <dt>Keyboard</dt>
-        <dd>{device.name}</dd>
-        <dt>Device ID</dt>
-        <dd class="mono">{deviceId}</dd>
-        <dt>USB ID</dt>
-        <dd class="mono">{hex(device.vendorId, 4)}:{hex(device.productId, 4)}</dd>
-        <dt>Firmware</dt>
-        <dd class="mono">{firmware}</dd>
-        <dt>Profiles</dt>
-        <dd>{model.profiles}</dd>
-      </dl>
-    </section>
     <div class="stack">
+      <section class="card">
+        <h2>Device information</h2>
+        <dl>
+          <dt>Keyboard</dt>
+          <dd>{device.name}</dd>
+          <dt>Device ID</dt>
+          <dd class="mono">{deviceId}</dd>
+          <dt>USB ID</dt>
+          <dd class="mono">{hex(device.vendorId, 4)}:{hex(device.productId, 4)}</dd>
+          <dt>Firmware</dt>
+          <dd class="mono">{firmware}</dd>
+          <dt>Profiles</dt>
+          <dd>{model.profiles}</dd>
+          {#if model.scanRateHz}
+            <dt>Matrix scan rate</dt>
+            <dd class="mono">{model.scanRateHz} Hz</dd>
+          {/if}
+        </dl>
+      </section>
+
       <section class="card">
         <h2>Profiles</h2>
         <label class="field">
@@ -95,6 +163,96 @@
         </label>
         <p class="muted">Keymap and switch settings apply to the active profile.</p>
       </section>
+
+      <section class="card">
+        <h2>Factory reset</h2>
+        <p class="muted">Restores keymaps, switch settings, lighting, report rate, and sleep timers to factory defaults.</p>
+        <div class="row">
+          {#if confirmReset}
+            <button type="button" class="btn danger" disabled={resetting} onclick={doFactoryReset}>Confirm factory reset</button>
+            <button type="button" class="btn" disabled={resetting} onclick={() => (confirmReset = false)}>Cancel</button>
+          {:else}
+            <button type="button" class="btn" disabled={resetting} onclick={() => (confirmReset = true)}>Factory reset…</button>
+          {/if}
+        </div>
+      </section>
+    </div>
+
+    <div class="stack">
+      {#if reportRate !== undefined || debounce !== undefined || options !== undefined}
+        <section class="card">
+          <h2>Keyboard input</h2>
+          <div class="input-grid">
+            {#if reportRate !== undefined}
+              <label class="field">
+                USB report rate
+                <select value={reportRate} disabled={savingRate} onchange={(e) => updateRate(e.currentTarget)}>
+                  {#each model.reportRates as hz (hz)}
+                    <option value={hz}>{hz} Hz</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+            {#if model.scanRateHz}
+              <div class="field">
+                <span>Matrix scan rate</span>
+                <span class="chip mono scan-chip">{model.scanRateHz} Hz · fixed</span>
+              </div>
+            {/if}
+            {#if debounce !== undefined}
+              <label class="field">
+                Debounce (ms)
+                <input
+                  type="number"
+                  value={debounce}
+                  min="0"
+                  max="50"
+                  step="1"
+                  disabled={savingDebounce}
+                  onchange={(e) => updateDebounce(e.currentTarget)}
+                />
+              </label>
+            {/if}
+            {#if options !== undefined}
+              <label class="field">
+                RT stabilization
+                <select
+                  value={options.rtStability}
+                  disabled={savingOptions}
+                  onchange={(e) => updateOptions({ rtStability: Number(e.currentTarget.value) })}
+                >
+                  {#each RT_STABILITY_STEPS as step (step)}
+                    <option value={step}>{step === 0 ? 'Off' : String(step)}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+          </div>
+          {#if options !== undefined}
+            <div class="toggles">
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={options.antiMistouch}
+                  disabled={savingOptions}
+                  onchange={(e) => updateOptions({ antiMistouch: e.currentTarget.checked })}
+                />
+                <span>Anti-mistouch</span>
+              </label>
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={options.swapWasd}
+                  disabled={savingOptions}
+                  onchange={(e) => updateOptions({ swapWasd: e.currentTarget.checked })}
+                />
+                <span>Swap WASD and arrow keys</span>
+              </label>
+            </div>
+          {/if}
+        </section>
+      {/if}
+
       {#if timers}
         <section class="card">
           <h2>Wireless power</h2>
@@ -125,9 +283,9 @@
           </datalist>
         </section>
       {:else if loading}
-        <p class="muted" role="status">Reading sleep timers…</p>
+        <p class="muted" role="status">Reading device settings…</p>
       {:else}
-        <button class="btn" onclick={load}>Retry sleep timers</button>
+        <button type="button" class="btn" onclick={load}>Retry device settings</button>
       {/if}
     </div>
   </div>
@@ -141,47 +299,68 @@
     align-items: start;
   }
   .stack {
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: 16px;
   }
   dl {
     display: grid;
-    grid-template-columns: minmax(132px, 0.9fr) minmax(0, 1.1fr);
+    grid-template-columns: max-content 1fr;
+    gap: 8px 18px;
     margin: 0;
-    font-size: 13px;
-  }
-  dt,
-  dd {
-    padding: 7px 0;
-    border-bottom: 1px solid var(--border);
   }
   dt {
     color: var(--fg-muted);
-    padding-right: 10px;
   }
   dd {
     margin: 0;
-    overflow-wrap: anywhere;
   }
-  dt:last-of-type,
-  dd:last-of-type {
-    border: none;
+  .input-grid,
+  .timers {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    align-items: end;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+  .field input,
+  .field select {
+    width: 100%;
+  }
+  .scan-chip {
+    align-self: flex-start;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .toggles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+    padding-top: 4px;
+  }
+  .toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    cursor: pointer;
   }
   p {
     margin: 0;
-    font-size: 13px;
+    font-size: 12px;
   }
-  .timers {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-  }
-  input[type='number'] {
-    width: 100%;
-  }
-  @media (max-width: 970px) {
-    .cards {
-      grid-template-columns: minmax(0, 1fr);
+  @media (max-width: 780px) {
+    .cards,
+    .input-grid,
+    .timers {
+      grid-template-columns: 1fr;
     }
   }
 </style>

@@ -10,13 +10,13 @@ Right now that means Keychron Hall-effect (magnetic switch) boards: everything K
 
 ## Keyboards
 
-| Keyboard                                                 | Support                                                                                                                                                                                                                                        |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Keychron K2 HE (ANSI)                                    | Everything, including the patched firmware. My daily driver, tested on hardware.                                                                                                                                                               |
-| Other Keychron HE boards (K4/K6/K8/K10 HE, Q0-Q6/Q12 HE) | Same firmware and protocol, layouts bundled. Not tried on hardware.                                                                                                                                                                            |
-| Keydous NJ98-CP V4S                                      | Everything the vendor driver does except the RGB per-key pattern and animated screen pictures: keymap, actuation, continuous rapid trigger, advanced keys, macros, live travel, lighting, screen pictures. Tested on hardware (firmware 4.11). |
-| Keydous NJ98-CP V4                                       | Same protocol and layout as the V4S. Not tried on hardware.                                                                                                                                                                                    |
-| Anything that speaks VIA                                 | Keymap, encoders, layout options, macros, lighting. Import the keyboard's VIA definition JSON once and Lodestone keeps it.                                                                                                                     |
+| Keyboard                                                 | Support                                                                                                                                                                                                                                                                                     |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Keychron K2 HE (ANSI)                                    | Everything, including the patched firmware. My daily driver, tested on hardware.                                                                                                                                                                                                            |
+| Other Keychron HE boards (K4/K6/K8/K10 HE, Q0-Q6/Q12 HE) | Same firmware and protocol, layouts bundled. Not tried on hardware.                                                                                                                                                                                                                         |
+| Keydous NJ98-CP V4S                                      | Everything the vendor driver does except the RGB per-key pattern and animated screen pictures: keymap, actuation, continuous rapid trigger, advanced keys, macros, live travel, calibration, report rate and input settings, lighting, screen pictures. Tested on hardware (firmware 4.11). |
+| Keydous NJ98-CP V4                                       | Same protocol and layout as the V4S. Not tried on hardware.                                                                                                                                                                                                                                 |
+| Anything that speaks VIA                                 | Keymap, encoders, layout options, macros, lighting. Import the keyboard's VIA definition JSON once and Lodestone keeps it.                                                                                                                                                                  |
 
 Keyboards get added as I start using them. One with its own protocol gets its own protocol module (`src/lib/protocol/`) on top of the shared HID layer.
 
@@ -33,12 +33,14 @@ Keyboards get added as I start using them. One with its own protocol gets its ow
 
 **Keydous NJ98-CP V4/V4S** (RongYuan RY5088 feature-report protocol)
 
-- Three profiles. Per key or for every key at once: actuation point (0.10-3.30 mm in 0.01 mm steps), continuous rapid trigger with separate press and release sensitivity, bottom dead zone. The board's rapid trigger is continuous by itself: once a key has actuated, it re-triggers anywhere in the travel until the key is fully released.
+- Three profiles. Per key or for every key at once, using the same vertical travel bench, switch diagram and presets as Keychron: actuation point (0.10-3.30 mm in 0.01 mm steps), continuous rapid trigger with separate press and release sensitivity, bottom dead zone. The board's rapid trigger is continuous by itself: once a key has actuated, it re-triggers anywhere in the travel until the key is fully released.
 - Keymap for the base and Fn layer, including the knob's turns and press. Keydous' own functions (Fn, lighting keys, connection switching) show by name and can be put back.
 - Live travel heatmap and per-key graph from the board's travel stream (USB only).
+- Guided switch calibration (zero-position and full-travel bottom-out) plus live per-key raw ADC readback.
 - Advanced keys: dynamic keystroke (up to four keys on four travel events, tap or hold), mod-tap, toggle (latching or repeating) and snap tap pairs.
 - Macros: 50 slots of key, mouse button and mouse move events with delays and a repeat count, recorded from your keyboard or edited by hand. Keys run them once (repeated), in a loop until pressed again, or while held.
-- Backlight effects, brightness, speed, direction and colour; wireless sleep timers. The screen's clock is set on connect.
+- USB report rate (125–8000 Hz, fixed 8000 Hz matrix scan), debounce, rapid-trigger stabilization, anti-mistouch, WASD/arrows swap, wireless sleep timers and factory reset.
+- Backlight effects, brightness, speed, direction and colour. The screen's clock is set on connect.
 - Screen pictures: any image fitted to the 160×80 display, into one of its five slots (USB only). The board cannot send pictures back, so Lodestone remembers what it uploaded.
 
 **VIA, on any keyboard**

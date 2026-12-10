@@ -104,3 +104,24 @@ test('stream gap detector flags skipped-report jumps after silence without flagg
   expect(directJump.step(800, 346, 0.01)).toBe(false);
   expect(directJump.step(855.2, 0, 0.01)).toBe(true);
 });
+test('preset edit batches mode, actuation, and sensitivities while skipping advanced keys', () => {
+  const table = fixture();
+  const rapidWrites = planWrites(table, [0, 2, 4], {
+    preset: { rapid: true, actuation: 67, press: 35, release: 40 },
+  });
+  const afterRapid = patchTable(table, rapidWrites);
+  expect(afterRapid[SWITCH.MODE][0]).toBe(MODE_RAPID_TRIGGER);
+  expect(afterRapid[SWITCH.ACTUATION][0]).toBe(67);
+  expect(afterRapid[SWITCH.RT_PRESS][0]).toBe(35);
+  expect(afterRapid[SWITCH.RT_RELEASE][0]).toBe(40);
+  // Slot 2 is an advanced key and must be skipped.
+  expect(afterRapid[SWITCH.ACTUATION][2]).toBe(200);
+  expect(afterRapid[SWITCH.MODE][2]).toBe(3 | MODE_RAPID_TRIGGER);
+
+  const regularWrites = planWrites(afterRapid, [0, 4], {
+    preset: { rapid: false, actuation: 200 },
+  });
+  const afterRegular = patchTable(afterRapid, regularWrites);
+  expect(afterRegular[SWITCH.MODE][0]).toBe(0);
+  expect(afterRegular[SWITCH.ACTUATION][0]).toBe(200);
+});

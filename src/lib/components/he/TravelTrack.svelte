@@ -38,13 +38,17 @@
 
 <script lang="ts">
   import { FULL_TRAVEL } from '../../protocol/analog';
-  import { appearance, formatTravel } from '../../state/appearance.svelte';
-  import { rulerTicks, stepFor, toDisplayText, unitsToY, yToUnits } from './vertical';
+  import { appearance } from '../../state/appearance.svelte';
+  import { formatTravelValue, rulerTicks, STEP, stepFor, toDisplayText, unitsToY, yToUnits } from './vertical';
 
   interface Props {
     /** Group name for the rail, e.g. "Actuation point". */
     label: string;
     handles: TrackHandle[];
+    /** Full travel represented by the rail, in 0.1 mm units. */
+    span?: number;
+    /** Quantisation step, in 0.1 mm units. */
+    step?: number;
     /** Rail height in px; every track on a page uses the same height so their depths line up. */
     height?: number;
     /** Rail width in px. */
@@ -68,6 +72,8 @@
   let {
     label,
     handles,
+    span = FULL_TRAVEL,
+    step = STEP,
     height = 240,
     width = 36,
     fill,
@@ -89,14 +95,15 @@
   let pending: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const y = (units: number) => unitsToY(units, height);
-  const ticks = $derived(rulerTicks(appearance.travelUnit));
-  const mid = (h: TrackHandle) => Math.round((h.min + h.max) / 2);
+  const y = (units: number) => unitsToY(units, height, span);
+  const ticks = $derived(rulerTicks(appearance.travelUnit, span));
+  const mid = (h: TrackHandle) => Number((Math.round((h.min + h.max) / 2 / step) * step).toFixed(4));
   const usable = (h: TrackHandle) => !disabled && !h.disabled;
+  const fmt = (u: number) => formatTravelValue(u, appearance.travelUnit, span, step);
 
-  function depthAt(clientY: number, min = 0, max = FULL_TRAVEL): number {
+  function depthAt(clientY: number, min = 0, max = span): number {
     const r = rail!.getBoundingClientRect();
-    return yToUnits(clientY - r.top, r.height, min, max);
+    return yToUnits(clientY - r.top, r.height, min, max, span, step);
   }
 
   function nearest(clientY: number): TrackHandle | undefined {
@@ -153,7 +160,7 @@
 
   function key(e: KeyboardEvent, h: TrackHandle) {
     if (!usable(h)) return;
-    const next = stepFor(e.key, h.value ?? mid(h), h.min, h.max);
+    const next = stepFor(e.key, h.value ?? mid(h), h.min, h.max, step);
     if (next === undefined) return;
     e.preventDefault();
     if (pending !== null && pending !== h.id) flush();
@@ -218,14 +225,14 @@
         aria-valuemin={h.min}
         aria-valuemax={h.max}
         aria-valuenow={h.value}
-        aria-valuetext={h.value === undefined ? 'Mixed' : formatTravel(h.value)}
+        aria-valuetext={h.value === undefined ? 'Mixed' : fmt(h.value)}
         aria-disabled={!usable(h)}
-        title="{h.label}: {h.value === undefined ? 'mixed' : formatTravel(h.value)}"
+        title="{h.label}: {h.value === undefined ? 'mixed' : fmt(h.value)}"
         onkeydown={(e) => key(e, h)}
         onblur={flush}
       >
         {#if h.showValue && h.value !== undefined}
-          <span class="value">{toDisplayText(h.value, appearance.travelUnit)}</span>
+          <span class="value">{toDisplayText(h.value, appearance.travelUnit, span, step)}</span>
         {:else if (h.lane ?? 'full') === 'full'}
           <span class="grip" aria-hidden="true"></span>
         {/if}
