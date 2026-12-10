@@ -82,7 +82,6 @@
 
       <div class="row foot">
         <button class="btn" onclick={() => keyboard.connectDemo()}>Try the demo keyboard</button>
-        <button class="btn" onclick={() => keyboard.connectRoyuanDemo()}>Demo NJ98-CP</button>
         <button class="btn" onclick={() => fileInput.click()}>Import VIA definition…</button>
       </div>
     </div>
