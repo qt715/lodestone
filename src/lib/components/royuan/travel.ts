@@ -170,3 +170,27 @@ export class StreamGapDetector {
     return gap;
   }
 }
+/**
+ * Keep the highest observed travel per slot across calibration polls.
+ * Column 254 reports live press travel that drops back to zero on key release rather than a cumulative table,
+ * so callers must latch peaks. Returns `peak` unchanged when no slot increased to avoid redundant re-renders.
+ */
+export function mergeCalibrationProgress(peak: Uint16Array, sample: Uint16Array): Uint16Array {
+  const len = Math.max(peak.length, sample.length);
+  let changed = peak.length < len;
+  if (!changed) {
+    for (let i = 0; i < sample.length; i++) {
+      if (sample[i] > peak[i]) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return peak;
+  const out = new Uint16Array(len);
+  out.set(peak);
+  for (let i = 0; i < sample.length; i++) {
+    if (sample[i] > out[i]) out[i] = sample[i];
+  }
+  return out;
+}

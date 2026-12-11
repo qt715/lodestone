@@ -2,19 +2,21 @@
   import { onMount } from 'svelte';
   import Keyboard from '../../components/Keyboard.svelte';
   import { switchesFor } from '../../components/royuan/switches.svelte';
-  import { switchSlot, toCounts } from '../../components/royuan/travel';
+  import { formatDepth, mergeCalibrationProgress, switchSlot, toCounts } from '../../components/royuan/travel';
   import { keyId, type LayoutKey } from '../../device/layout';
+  import { SLOTS } from '../../protocol/royuan';
   import { keyboard } from '../../state/keyboard.svelte';
   import { attempt, run, toasts } from '../../state/toast.svelte';
 
   const session = keyboard.royuan!;
   const definition = keyboard.definition!;
-  const { api, unitMm } = session;
+  const { api, model, unitMm } = session;
   const store = switchesFor(session);
 
   const COUNTDOWN_SEC = 3;
   const ZERO_SAMPLE_MS = 2000;
-  const POLL_MS = 150;
+  // Column 254 is live press travel (resets to 0 on release); RoyuanLink already paces each 4-page read (~90 ms).
+  const POLL_MS = 20;
   /** Vendor v4 driver marks a key calibrated once observed press travel reaches 3.0 mm. */
   const CAL_TARGET_COUNTS = toCounts(3.0, unitMm);
   /** Flag live rest ADC readings that are zero or more than this far from the board median. */
@@ -24,7 +26,7 @@
   let phase = $state<Phase>('idle');
   let remaining = $state(COUNTDOWN_SEC);
   let confirmPartial = $state(false);
-  let progress = $state.raw<Uint16Array>(new Uint16Array(0));
+  let progress = $state.raw<Uint16Array>(new Uint16Array(SLOTS));
   let adc = $state.raw<Uint16Array | null>(null);
   let loadingAdc = $state(false);
   let alive = true;
@@ -70,8 +72,8 @@
   async function pollProgress() {
     while (alive && phase === 'pressing') {
       const next = await attempt('Reading calibration progress', () => api.readCalibrationProgress());
-      if (!alive) return;
-      if (next) progress = next;
+      if (!alive || phase !== 'pressing') return;
+      if (next) progress = mergeCalibrationProgress(progress, next);
       await sleep(POLL_MS);
     }
   }
@@ -80,7 +82,7 @@
     phase = 'countdown';
     remaining = COUNTDOWN_SEC;
     confirmPartial = false;
-    progress = new Uint16Array(0);
+    progress = new Uint16Array(SLOTS);
     countdownTimer = setInterval(() => {
       if (--remaining > 0) return;
       clearInterval(countdownTimer);
@@ -223,7 +225,7 @@
     {:else}
       <div class="body">
         <div class="progress-head">
-          <h2>{phase === 'stopping' ? 'Saving calibration…' : 'Press every key all the way down, one at a time'}</h2>
+          <h2>{phase === 'stopping' ? 'Saving calibration…' : 'Press and hold each key all the way down until it turns green'}</h2>
           <span class="mono count-small" aria-live="polite">{doneCount} / {total}</span>
         </div>
         <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax={total} aria-valuenow={doneCount}>
@@ -231,8 +233,11 @@
         </div>
         <Keyboard {definition} keyStyle={pressStyle}>
           {#snippet keycap(key)}
+            {@const slot = switchSlot(key)}
+            {@const peak = slot !== undefined ? (progress[slot] ?? 0) : 0}
             <span class="legend">{store.label(key)}</span>
             {#if isKeyDone(key)}<span class="tick">✓</span>{/if}
+            {#if !isKeyDone(key) && peak > 0}<span class="vals mono">{formatDepth(peak, unitMm, model.fullTravel, 'mm')}</span>{/if}
           {/snippet}
         </Keyboard>
         <div class="row">

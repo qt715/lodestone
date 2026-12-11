@@ -1,6 +1,16 @@
 import { expect, test } from 'bun:test';
 import { MODE_RAPID_TRIGGER, PERFORMANCE_COLUMNS, SLOTS, SWITCH, type SwitchTable } from '../../protocol/royuan';
-import { formatDepth, fromDisplay, patchTable, planWrites, RapidGuides, StreamGapDetector, summarize, toCounts } from './travel';
+import {
+  formatDepth,
+  fromDisplay,
+  mergeCalibrationProgress,
+  patchTable,
+  planWrites,
+  RapidGuides,
+  StreamGapDetector,
+  summarize,
+  toCounts,
+} from './travel';
 
 function fixture(): SwitchTable {
   const table = Object.fromEntries(PERFORMANCE_COLUMNS.map((column) => [column, new Uint16Array(SLOTS)])) as SwitchTable;
@@ -124,4 +134,25 @@ test('preset edit batches mode, actuation, and sensitivities while skipping adva
   const afterRegular = patchTable(afterRapid, regularWrites);
   expect(afterRegular[SWITCH.MODE][0]).toBe(0);
   expect(afterRegular[SWITCH.ACTUATION][0]).toBe(200);
+});
+test('calibration progress latches peak live travel after keys are released', () => {
+  const empty = new Uint16Array(SLOTS);
+  const first = new Uint16Array(SLOTS);
+  first[21] = 240;
+  first[27] = 340;
+  const afterFirst = mergeCalibrationProgress(empty, first);
+  expect(afterFirst[21]).toBe(240);
+  expect(afterFirst[27]).toBe(340);
+
+  // Keys released back to zero must not clear latched peaks, and a no-op poll keeps the same array reference.
+  const released = new Uint16Array(SLOTS);
+  expect(mergeCalibrationProgress(afterFirst, released)).toBe(afterFirst);
+
+  // Pressing deeper updates only the slot that exceeded its prior peak.
+  const deeper = new Uint16Array(SLOTS);
+  deeper[21] = 355;
+  deeper[27] = 120;
+  const afterDeeper = mergeCalibrationProgress(afterFirst, deeper);
+  expect(afterDeeper[21]).toBe(355);
+  expect(afterDeeper[27]).toBe(340);
 });

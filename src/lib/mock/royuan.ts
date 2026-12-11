@@ -161,6 +161,9 @@ export class MockRoyuan implements FeatureTransport {
     let cursor = 0;
     this.calTimer = setInterval(() => {
       if (!this.calMaxActive) return clearInterval(this.calTimer);
+      // Match real firmware: column 254 reports live press travel and clears once keys are released.
+      this.calProgress.fill(0);
+      if (cursor >= SLOTS) return clearInterval(this.calTimer);
       for (let k = 0; k < 4 && cursor < SLOTS; k++, cursor++) this.calProgress[cursor] = 350;
     }, 150);
   }

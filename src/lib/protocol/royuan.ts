@@ -224,7 +224,7 @@ export const SWITCH = {
   /** Every slot's dynamic keystroke actions, read only: four blocks of 128 bytes, one per sub-layer. */
   DKS_ACTIONS_ALL: 10,
   SWITCH_TYPE: 252,
-  /** Per-slot travel counts recorded during max-travel calibration (0x1E), read only. */
+  /** Per-slot live press travel counts (returns to 0 on key release); polled during 0x1E calibration. */
   CALIBRATION_PROGRESS: 254,
   /** Per-slot live raw Hall sensor ADC counts, read only. */
   RAW_ADC: 255,
@@ -731,7 +731,7 @@ export class RoyuanApi {
     await this.link.request(packet(OP.CAL_MAX, [on ? 1 : 0]), !on);
   }
 
-  /** Per-slot travel counts observed during max-travel calibration (0x1E). */
+  /** Per-slot live press travel counts polled during max-travel calibration (0x1E); resets to 0 on release. */
   readCalibrationProgress(): Promise<Uint16Array> {
     return this.readColumn(SWITCH.CALIBRATION_PROGRESS);
   }
