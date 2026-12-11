@@ -350,10 +350,3 @@ export function travelFill(travel: number): string | undefined {
   const strength = Math.round(30 + 70 * Math.min(1, travel / 8));
   return `color-mix(in oklab, color-mix(in oklab, var(--travel-${i + 1}) ${between}%, var(--travel-${i})) ${strength}%, var(--cap))`;
 }
-
-/** The --travel-0..3 ramp colour for a depth (0.1 mm), shallow (0) to deep (FULL_TRAVEL). */
-export function depthColor(travel: number): string {
-  const t = (Math.min(FULL_TRAVEL, Math.max(0, travel)) / FULL_TRAVEL) * 3;
-  const i = Math.min(2, Math.floor(t));
-  return `color-mix(in oklab, var(--travel-${i + 1}) ${Math.round((t - i) * 100)}%, var(--travel-${i}))`;
-}

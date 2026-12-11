@@ -12,7 +12,6 @@
     MODE_LABEL,
     MODE_SHORT,
     USE_GLOBAL,
-    depthColor,
     globalSetting,
     isRapid,
     overridesGlobal,
@@ -23,15 +22,7 @@
   } from '../components/he/travel';
   import { toDisplayText } from '../components/he/vertical';
   import { keyId, type LayoutKey } from '../device/layout';
-  import {
-    AdvancedMode,
-    BasicMode,
-    FULL_TRAVEL,
-    resolveKeyConfig,
-    type KeyConfig,
-    type MatrixPos,
-    type ResolvedKeyConfig,
-  } from '../protocol/analog';
+  import { AdvancedMode, BasicMode, resolveKeyConfig, type KeyConfig, type MatrixPos, type ResolvedKeyConfig } from '../protocol/analog';
   import { appearance, formatTravel } from '../state/appearance.svelte';
   import { keyboard } from '../state/keyboard.svelte';
   import { profiles } from '../state/profiles.svelte';
@@ -163,25 +154,6 @@
     if (live?.pressed && liveKey === key) classes.push('pressed');
     return classes.join(' ');
   }
-
-  /**
-   * Keys with their own setting are washed in the shallow→deep ramp colour of their actuation point and filled
-   * from the top down to that depth, so shallow and deep keys read apart at a glance.
-   */
-  function depthStyle(key: LayoutKey): string | undefined {
-    const s = stored(key);
-    const r = resolved.get(keyId(key));
-    if (!s || !r || s.advanced !== AdvancedMode.None || !overridesGlobal(s)) return undefined;
-    const color = depthColor(r.actuation);
-    const depth = `max(${(r.actuation / FULL_TRAVEL) * 100}%, 3px)`;
-    const fill = `color-mix(in oklab, ${color} 34%, transparent)`;
-    const wash = `color-mix(in oklab, ${color} 12%, transparent)`;
-    const base = key.color !== '#cccccc' ? 'var(--cap-mod)' : 'var(--cap)';
-    const gradient = `linear-gradient(to bottom, ${fill} 0 ${depth}, ${color} ${depth} calc(${depth} + 1.5px), ${wash} calc(${depth} + 1.5px))`;
-    return `--cap-fill: ${gradient}, ${base}; --depth-color: ${color}`;
-  }
-
-  const LEGEND_STOPS = [0, 1, 2, 3].map((i) => `var(--travel-${i})`).join(', ');
 </script>
 
 <section class="panel">
@@ -213,12 +185,7 @@
           <button type="button" class="btn small" disabled={selected.size === 0} onclick={() => (selected = new Set())}>None</button>
         </div>
         <div class="key-legend" aria-label="Legend">
-          <span class="ramp-item">
-            <span class="ramp-end mono">{toDisplayText(1, appearance.travelUnit)}</span>
-            <i class="ramp" style:background="linear-gradient(to right, {LEGEND_STOPS})"></i>
-            <span class="ramp-end mono">{toDisplayText(FULL_TRAVEL, appearance.travelUnit)}</span>
-            <span>Own actuation, shallow → deep · {overriddenCount}</span>
-          </span>
+          {#if overriddenCount}<span><i class="sw own"></i>Own setting · {overriddenCount}</span>{/if}
           <span><i class="sw global"></i>Global {formatTravel(global.actuation)}</span>
           {#if advancedCount}<span><i class="sw adv"></i><a href="#/advanced">Advanced keys</a> · {advancedCount}</span>{/if}
         </div>
@@ -230,7 +197,6 @@
           bind:selected
           onselectionchange={(s) => setSelection(s)}
           {keyClass}
-          keyStyle={depthStyle}
           keycodeOf={(k) => legends.codes.get(keyId(k))}
         >
           {#snippet keycap(key)}
@@ -390,20 +356,15 @@
     align-items: center;
     gap: 6px;
   }
-  .ramp {
-    width: 64px;
-    height: 8px;
-    border-radius: 2px;
-  }
-  .ramp-end {
-    font-size: 10px;
-  }
   .sw {
     width: 12px;
     height: 12px;
     border-radius: 3px;
     border: 1px solid var(--cap-edge, var(--border));
     background: var(--cap);
+  }
+  .sw.own {
+    border-color: color-mix(in oklab, var(--accent) 55%, var(--cap-edge, var(--border)));
   }
   .sw.adv {
     background: repeating-linear-gradient(135deg, var(--cap-mod) 0 3px, color-mix(in srgb, var(--warning) 30%, var(--cap-mod)) 3px 5px);
@@ -459,7 +420,7 @@
     color: var(--warning);
   }
   .board :global(.key.he-own) {
-    --cap-border: color-mix(in oklab, var(--depth-color) 60%, var(--cap-edge, var(--border)));
+    --cap-border: color-mix(in oklab, var(--accent) 55%, var(--cap-edge, var(--border)));
   }
   .board :global(.key.he-own .val) {
     color: var(--fg);

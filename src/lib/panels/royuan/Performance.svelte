@@ -4,7 +4,6 @@
   import TravelControls from '../../components/he/TravelControls.svelte';
   import type { LiveReading } from '../../components/he/TravelTrack.svelte';
   import type { TravelPreset } from '../../components/he/presets';
-  import { depthColor } from '../../components/he/travel';
   import { watchTravel, type StreamStatus } from '../../components/royuan/stream';
   import { switchesFor } from '../../components/royuan/switches.svelte';
   import {
@@ -130,22 +129,10 @@
   const quickCodes = (predicate: (code: number) => boolean) => [...store.codes].filter(([, kc]) => predicate(kc)).map(([id]) => id);
   const text = (counts: number) => formatDepth(counts, unitMm, fullTravel, appearance.travelUnit);
   const formatted = (counts: number) => `${text(counts)} ${travelUnitSuffix()}`;
-  const percent = (counts: number) => Math.min(100, Math.max(0, (counts / full) * 100));
   const advanced = (key: LayoutKey) => {
     const slot = switchSlot(key);
     return !!table && slot !== undefined && !isPlain(table, slot);
   };
-  function keyStyle(key: LayoutKey): string | undefined {
-    const slot = switchSlot(key);
-    if (!table || slot === undefined || !isPlain(table, slot)) return undefined;
-    const count = table[SWITCH.ACTUATION][slot];
-    const color = depthColor((count / full) * 40);
-    const depth = `max(${percent(count)}%, 3px)`;
-    const fill = `color-mix(in oklab, ${color} 34%, transparent)`;
-    const wash = `color-mix(in oklab, ${color} 12%, transparent)`;
-    const base = key.color === '#cccccc' ? 'var(--cap)' : 'var(--cap-mod)';
-    return `--cap-fill: linear-gradient(to bottom, ${fill} 0 ${depth}, ${color} ${depth} calc(${depth} + 1.5px), ${wash} calc(${depth} + 1.5px)), ${base}; --depth-color: ${color}`;
-  }
 </script>
 
 <section class="panel">
@@ -202,10 +189,11 @@
           </button>
           <button type="button" class="btn small" disabled={!selected.size} onclick={() => (selected = new Set())}>None</button>
         </div>
-        <div class="key-legend">
-          <span class="ramp"></span> Actuation, shallow → deep
-          {#if definition.keys.some(advanced)}<span class="tag adv">Advanced · read-only</span>{/if}
-        </div>
+        {#if definition.keys.some(advanced)}
+          <div class="key-legend">
+            <span class="tag adv">Advanced · read-only</span>
+          </div>
+        {/if}
       </div>
       <Keyboard
         {definition}
@@ -213,8 +201,7 @@
         bind:selected
         onselectionchange={setSelection}
         keycodeOf={(key) => store.codes.get(keyId(key))}
-        {keyStyle}
-        keyClass={(key) => (advanced(key) ? 'ry-advanced' : 'ry-depth')}
+        keyClass={(key) => (advanced(key) ? 'ry-advanced' : undefined)}
       >
         {#snippet keycap(key)}
           {@const slot = switchSlot(key)}
@@ -335,12 +322,6 @@
     font-size: 11px;
     color: var(--fg-muted);
   }
-  .ramp {
-    width: 56px;
-    height: 7px;
-    border-radius: 4px;
-    background: linear-gradient(to right, var(--travel-0), var(--travel-1), var(--travel-2), var(--travel-3));
-  }
   .legend {
     font-size: 10px;
     color: var(--fg-muted);
@@ -369,9 +350,6 @@
   .tag.adv {
     background: color-mix(in oklab, var(--fg-muted) 20%, transparent);
     color: var(--fg-muted);
-  }
-  :global(.key.ry-depth) {
-    border-color: color-mix(in oklab, var(--depth-color, var(--border)) 45%, var(--border));
   }
   :global(.key.ry-advanced) {
     opacity: 0.65;
