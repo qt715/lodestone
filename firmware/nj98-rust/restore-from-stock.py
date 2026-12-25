@@ -64,7 +64,10 @@ def extract_stock_settings(dump_path: Path, factory_keymap_path: Path) -> dict:
     rtp_mm = (Counter(rt_ps).most_common(1)[0][0] * 0.01) if rt_ps else 0.35
     rtr_mm = (Counter(rt_rs).most_common(1)[0][0] * 0.01) if rt_rs else rtp_mm
 
-    # Convert to Keychron/Lodestone 0.1 mm tenths (1..39)
+    # Exact 0.01 mm hundredths (1..395) + legacy 0.1 mm tenths (1..39) fallback
+    act_001 = max(1, min(395, round(act_mm * 100)))
+    rtp_001 = max(1, min(395, round(rtp_mm * 100)))
+    rtr_001 = max(1, min(395, round(rtr_mm * 100)))
     act_tenths = max(1, min(39, round(act_mm * 10)))
     rtp_tenths = max(1, min(39, round(rtp_mm * 10)))
     rtr_tenths = max(1, min(39, round(rtr_mm * 10)))
@@ -75,6 +78,9 @@ def extract_stock_settings(dump_path: Path, factory_keymap_path: Path) -> dict:
         "act_mm_stock": act_mm,
         "rtp_mm_stock": rtp_mm,
         "rtr_mm_stock": rtr_mm,
+        "act_001": act_001,
+        "rtp_001": rtp_001,
+        "rtr_001": rtr_001,
         "act_tenths": act_tenths,
         "rtp_tenths": rtp_tenths,
         "rtr_tenths": rtr_tenths,
@@ -100,20 +106,36 @@ def apply_to_live_board(settings: dict) -> None:
             if rep[0] != 0x05:
                 raise RuntimeError(f"SET_KEYCODE failed at L{layer} r{row}c{col}")
 
-        # 2. Profile 0 global travel & Continuous RT (AMC 0xA9 0x14 SET_TRAVEL)
+        # 2. Profile 0 global travel & Continuous RT: use exact 0.01 mm (0xA9 0x50) when supported
         # BasicMode: 1=Static, 2=RapidTrigger, 3=RapidContinuous
         mode = 3 if settings["continuous_rt"] else 1
-        rep = xfer([
-            0xA9, 0x14,
-            0,  # profile 0
-            mode,
-            settings["act_tenths"],
-            settings["rtp_tenths"],
-            settings["rtr_tenths"],
-            1,  # is_global = true
-        ])
-        if rep[2] != 0:
-            raise RuntimeError(f"SET_TRAVEL failed: status={rep[2]}")
+        ver = xfer([0xA9, 0x01])
+        has_hr = ver[0] == 0xA9 and (ver[3] & 0x04) != 0
+        if has_hr:
+            act_hr, rtp_hr, rtr_hr = settings["act_001"], settings["rtp_001"], settings["rtr_001"]
+            rep = xfer([
+                0xA9, 0x50,
+                0,  # profile 0
+                mode,
+                act_hr & 0xFF, act_hr >> 8,
+                rtp_hr & 0xFF, rtp_hr >> 8,
+                rtr_hr & 0xFF, rtr_hr >> 8,
+                1,  # is_global = true
+            ])
+            if rep[2] != 0:
+                raise RuntimeError(f"SET_TRAVEL_HR failed: status={rep[2]}")
+        else:
+            rep = xfer([
+                0xA9, 0x14,
+                0,  # profile 0
+                mode,
+                settings["act_tenths"],
+                settings["rtp_tenths"],
+                settings["rtr_tenths"],
+                1,  # is_global = true
+            ])
+            if rep[2] != 0:
+                raise RuntimeError(f"SET_TRAVEL failed: status={rep[2]}")
 
         # 3. Ensure 8000 Hz report rate (0xA7 0x0E 0x00) + NKRO on (0xA7 0x13 0x01)
         rep = xfer([0xA7, 0x0E, 0x00])
@@ -141,17 +163,35 @@ def apply_to_live_board(settings: dict) -> None:
         assert got_nkro[0] == 0xA7 and got_nkro[2] == 0 and (got_nkro[3] & 1) == 1, (
             f"verify NKRO failed: {got_nkro[:4].hex(' ')}"
         )
+        if has_hr:
+            got_hr = xfer([0xA9, 0x51, 0, 1, 0, 0])
+            got_act = got_hr[4] | (got_hr[5] << 8)
+            got_rtp = got_hr[6] | (got_hr[7] << 8)
+            got_rtr = got_hr[8] | (got_hr[9] << 8)
+            assert (
+                got_hr[0] == 0xA9
+                and got_hr[2] == 0
+                and got_hr[3] == mode
+                and (got_act, got_rtp, got_rtr) == (settings["act_001"], settings["rtp_001"], settings["rtr_001"])
+            ), f"verify GET_TRAVEL_HR mismatch: {got_hr[:10].hex(' ')}"
 
         print(f"Restored & verified on {dev_path}:")
         print(f"  Keymap overrides: {len(settings['keymap_edits'])} keys applied")
         for layer, row, col, kc in settings["keymap_edits"]:
             print(f"    L{layer} (r{row}, c{col}) -> 0x{kc:04x}")
-        print(
-            f"  Profile 0: ContinuousRT={settings['continuous_rt']}, "
-            f"actuation={settings['act_tenths']/10:.1f}mm (stock {settings['act_mm_stock']:.2f}mm), "
-            f"RT={settings['rtp_tenths']/10:.1f}/{settings['rtr_tenths']/10:.1f}mm "
-            f"(stock {settings['rtp_mm_stock']:.2f}/{settings['rtr_mm_stock']:.2f}mm), 8000 Hz"
-        )
+        if has_hr:
+            print(
+                f"  Profile 0 (0.01 mm HR): ContinuousRT={settings['continuous_rt']}, "
+                f"actuation={settings['act_001']/100:.2f}mm, "
+                f"RT={settings['rtp_001']/100:.2f}/{settings['rtr_001']/100:.2f}mm (exact stock match!), 8000 Hz"
+            )
+        else:
+            print(
+                f"  Profile 0: ContinuousRT={settings['continuous_rt']}, "
+                f"actuation={settings['act_tenths']/10:.1f}mm (stock {settings['act_mm_stock']:.2f}mm), "
+                f"RT={settings['rtp_tenths']/10:.1f}/{settings['rtr_tenths']/10:.1f}mm "
+                f"(stock {settings['rtp_mm_stock']:.2f}/{settings['rtr_mm_stock']:.2f}mm), 8000 Hz"
+            )
     finally:
         os.close(fd)
 

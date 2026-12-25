@@ -8,8 +8,8 @@ use crate::board::{
     MATRIX_TO_KEY, MATRIX_TO_LED, PROFILE_COUNT, ROWS, SOCD_SLOTS,
 };
 use crate::hall::{
-    AdvancedMode, AnalogProfile, BasicMode, CurvePoint, HallEngine, CURVE_POINTS,
-    PROFILE_NAME_LEN, PROFILE_RAW_SIZE,
+    AdvancedMode, AnalogProfile, BasicMode, CurvePoint, HallEngine, KeyTravelHr, ProfileHr,
+    CURVE_POINTS, PROFILE_NAME_LEN, PROFILE_RAW_SIZE,
 };
 use crate::keymap::KeymapEngine;
 use crate::rgb::{Hsv, MixedSlot, Rgb, RgbEngine, MIXED_REGIONS, MIXED_SLOTS_PER_REGION};
@@ -26,14 +26,70 @@ pub const SUPPORTED_FEATURES: u16 = (1 << 0) // DEFAULT_LAYER
     | (1 << 7) // KEYCHRON_RGB (per-key + mixed + indicators)
     | (1 << 9); // NKRO
 
-/// Extension flags in byte 3 of `AMC.GET_VERSION`: Continuous RT + Bootloader Jump.
-pub const AMC_EXTENSIONS: u8 = 0x01 | 0x02;
+/// Extension flags in byte 3 of `AMC.GET_VERSION`: Continuous RT | Bootloader Jump | High-Res 0.01 mm Travel.
+pub const AMC_EXTENSIONS: u8 = 0x01 | 0x02 | 0x04;
+
+/// Number of 10 µs cycle histogram buckets exposed over `0xAC "HIST"` (`<60 µs`, `60..70`, ..., `>=180 µs`).
+pub const PERF_HIST_BUCKETS: usize = 14;
+
+/// Live Cortex-M4F `DWT->CYCCNT` 8 kHz scan loop telemetry (exposed over `0xAC "PERF"` & `0xAC "HIST"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PerfCounters {
+    pub last_adc_cyc: u32,
+    pub max_adc_cyc: u32,
+    pub last_dsp_cyc: u32,
+    pub max_dsp_cyc: u32,
+    pub max_rgb_slice_cyc: u32,
+    pub max_scan_total_cyc: u32,
+    pub overrun_count: u32,
+    pub sof_locked: bool,
+    pub hist: [u16; PERF_HIST_BUCKETS],
+}
+
+impl PerfCounters {
+    #[inline]
+    pub fn record_scan(&mut self, adc_cyc: u32, dsp_cyc: u32, rgb_cyc: u32, total_cyc: u32, budget_cyc: u32) {
+        self.last_adc_cyc = adc_cyc;
+        if adc_cyc > self.max_adc_cyc {
+            self.max_adc_cyc = adc_cyc;
+        }
+        self.last_dsp_cyc = dsp_cyc;
+        if dsp_cyc > self.max_dsp_cyc {
+            self.max_dsp_cyc = dsp_cyc;
+        }
+        if rgb_cyc > self.max_rgb_slice_cyc {
+            self.max_rgb_slice_cyc = rgb_cyc;
+        }
+        if total_cyc > self.max_scan_total_cyc {
+            self.max_scan_total_cyc = total_cyc;
+        }
+        if total_cyc > budget_cyc {
+            self.overrun_count = self.overrun_count.saturating_add(1);
+        }
+        // Division-free 10 µs (2160 cyc @ 216 MHz) bucket index: 0 = <60 µs, 1 = 60..70, ..., 13 = >=180 µs.
+        let shifted = total_cyc.saturating_sub(10_800) as u64;
+        let idx = ((shifted * 1_988_411) >> 32) as usize;
+        let bucket = if idx >= PERF_HIST_BUCKETS { PERF_HIST_BUCKETS - 1 } else { idx };
+        self.hist[bucket] = self.hist[bucket].saturating_add(1);
+    }
+
+    #[inline]
+    pub fn reset_peaks(&mut self) {
+        self.max_adc_cyc = 0;
+        self.max_dsp_cyc = 0;
+        self.max_rgb_slice_cyc = 0;
+        self.max_scan_total_cyc = 0;
+        self.overrun_count = 0;
+        self.hist = [0; PERF_HIST_BUCKETS];
+    }
+}
 
 /// Side effects requested by a raw HID packet (handled by hardware layer after sending the reply).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProtocolEffects {
     pub save_nvm: bool,
     pub enter_bootloader: bool,
+    pub refresh_rgb: bool,
 }
 
 /// Device-wide mutable state managed via the raw HID protocol.
@@ -41,6 +97,9 @@ pub struct KeyboardCore {
     pub hall: HallEngine,
     pub keymap: KeymapEngine,
     pub rgb: RgbEngine,
+    pub perf: PerfCounters,
+    /// Wooting-style Tachyon Mode: freezes RGB animation to static frame (0 RGB cycles/scan).
+    pub tachyon_mode: bool,
     /// USB report rate divisor (`0` = 8 kHz, `1` = 4 kHz, `2` = 2 kHz, `3` = 1 kHz, ...).
     pub report_rate_divisor: u8,
     pub debounce_mode: u8,
@@ -53,6 +112,8 @@ impl KeyboardCore {
             hall: HallEngine::new(),
             keymap: KeymapEngine::new(),
             rgb: RgbEngine::new(),
+            perf: PerfCounters::default(),
+            tachyon_mode: false,
             report_rate_divisor: 0, // 8000 Hz default!
             debounce_mode: 6,       // None (Hall-effect analog hysteresis + median-3!)
             debounce_ms: 0,
@@ -140,15 +201,21 @@ impl KeyboardCore {
                         1 => {
                             self.rgb.brightness = req[3];
                             self.rgb.enabled = req[3] > 0;
+                            fx.refresh_rgb = true;
                         }
                         2 => {
                             self.rgb.effect = req[3];
                             self.rgb.enabled = req[3] > 0;
+                            fx.refresh_rgb = true;
                         }
-                        3 => self.rgb.speed = req[3],
+                        3 => {
+                            self.rgb.speed = req[3];
+                            fx.refresh_rgb = true;
+                        }
                         4 => {
                             self.rgb.color.h = req[3];
                             self.rgb.color.s = req[4];
+                            fx.refresh_rgb = true;
                         }
                         _ => reply[0] = ID_UNHANDLED,
                     }
@@ -320,12 +387,48 @@ impl KeyboardCore {
             // ---- Analog Matrix / Hall-Effect (0xA9) ----
             0xA9 => self.handle_analog(req, reply, &mut fx),
 
-            // ---- Safe Software Bootloader Jump (0xAC "BOOT") ----
+            // ---- Vendor Control / Diagnostics (0xAC: "BOOT", "PERF", "TACH") ----
             0xAC => {
                 reply[0] = 0xAC;
                 if &req[1..5] == b"BOOT" {
                     reply[1] = 0; // OK
                     fx.enter_bootloader = true;
+                } else if &req[1..5] == b"PERF" {
+                    reply[1] = 0;
+                    reply[2] = self.tachyon_mode as u8;
+                    reply[3] = self.rgb.effect;
+                    reply[4..8].copy_from_slice(&self.perf.max_adc_cyc.to_le_bytes());
+                    reply[8..12].copy_from_slice(&self.perf.max_dsp_cyc.to_le_bytes());
+                    reply[12..16].copy_from_slice(&self.perf.max_rgb_slice_cyc.to_le_bytes());
+                    reply[16..20].copy_from_slice(&self.perf.max_scan_total_cyc.to_le_bytes());
+                    reply[20..24].copy_from_slice(&self.perf.overrun_count.to_le_bytes());
+                    reply[24..28].copy_from_slice(&self.perf.last_adc_cyc.to_le_bytes());
+                    reply[28..32].copy_from_slice(&self.perf.last_dsp_cyc.to_le_bytes());
+                    if req[5] == 1 {
+                        self.perf.reset_peaks();
+                    }
+                } else if &req[1..5] == b"HIST" {
+                    reply[1] = 0;
+                    reply[2] = self.perf.sof_locked as u8;
+                    reply[3] = PERF_HIST_BUCKETS as u8;
+                    for i in 0..PERF_HIST_BUCKETS {
+                        let o = 4 + i * 2;
+                        reply[o..o + 2].copy_from_slice(&self.perf.hist[i].to_le_bytes());
+                    }
+                    if req[5] == 1 {
+                        self.perf.reset_peaks();
+                    }
+                } else if &req[1..5] == b"TACH" {
+                    reply[1] = 0;
+                    if req[5] <= 1 {
+                        let on = req[5] != 0;
+                        if self.tachyon_mode != on {
+                            self.tachyon_mode = on;
+                            fx.refresh_rgb = true;
+                            fx.save_nvm = true;
+                        }
+                    }
+                    reply[2] = self.tachyon_mode as u8;
                 } else {
                     reply[1] = 1; // rejected
                 }
@@ -445,6 +548,7 @@ impl KeyboardCore {
                 // INDICATORS_SET
                 self.rgb.indicators_disabled = req[2];
                 self.rgb.indicator_color = Hsv { h: req[3], s: req[4], v: req[5] };
+                fx.refresh_rgb = true;
             }
             5 => {
                 // LED_COUNT
@@ -468,6 +572,7 @@ impl KeyboardCore {
             8 => {
                 // TYPE_SET
                 self.rgb.per_key_type = req[2].min(4);
+                fx.refresh_rgb = true;
             }
             9 => {
                 // COLORS_GET (start, count <= 9)
@@ -492,6 +597,7 @@ impl KeyboardCore {
                         self.rgb.per_key_colors[start + i] = Hsv { h: req[o], s: req[o + 1], v: req[o + 2] };
                     }
                 }
+                fx.refresh_rgb = true;
             }
             11 => {
                 // MIXED_INFO
@@ -590,19 +696,20 @@ impl KeyboardCore {
             }
             0x12 => {
                 // GET_PROFILE_RAW: req[2]=profile, req[3..5]=offset LE, req[5]=size (<=26)
+                // Reply mirrors req[2..6] and places payload at reply[6..6 + n] (matches Keychron/Lodestone).
                 let p = req[2] as usize;
                 let off = u16::from_le_bytes([req[3], req[4]]) as usize;
-                let size = (req[5] as usize).min(REPORT_SIZE - 5);
+                let size = (req[5] as usize).min(REPORT_SIZE - 6);
                 if p >= PROFILE_COUNT || off >= PROFILE_RAW_SIZE {
                     reply[2] = 1;
                     return;
                 }
                 let mut raw = [0u8; PROFILE_RAW_SIZE];
                 self.hall.profiles[p].encode_raw(&mut raw);
-                reply[2] = 0;
+                reply[2..6].copy_from_slice(&req[2..6]);
                 let end = (off + size).min(PROFILE_RAW_SIZE);
                 let n = end - off;
-                reply[5..5 + n].copy_from_slice(&raw[off..end]);
+                reply[6..6 + n].copy_from_slice(&raw[off..end]);
             }
             0x13 => {
                 // SET_PROFILE_NAME: req[2]=profile, req[3]=len, req[4..]=utf8
@@ -629,11 +736,14 @@ impl KeyboardCore {
                 let rt_r = req[6].min(63);
                 let is_global = req[7] != 0;
                 let prof = &mut self.hall.profiles[p];
+                let hr = &mut self.hall.profiles_hr[p];
                 if is_global {
                     prof.global.mode = mode;
                     prof.global.actuation = act;
                     prof.global.rt_press = rt_p;
                     prof.global.rt_release = rt_r;
+                    // Clear stale 0.01 mm override when legacy 0.1 mm SET_TRAVEL updates global.
+                    hr.global = KeyTravelHr::default();
                 } else {
                     for r in 0..ROWS {
                         let o = 8 + r * 3;
@@ -643,11 +753,13 @@ impl KeyboardCore {
                         let mask = (req[o] as u32) | ((req[o + 1] as u32) << 8) | ((req[o + 2] as u32) << 16);
                         for c in 0..COLS {
                             if (mask & (1u32 << c)) != 0 {
-                                let k = &mut prof.keys[r * COLS + c];
+                                let cell = r * COLS + c;
+                                let k = &mut prof.keys[cell];
                                 k.mode = mode;
                                 k.actuation = act;
                                 k.rt_press = rt_p;
                                 k.rt_release = rt_r;
+                                hr.keys[cell] = KeyTravelHr::default();
                             }
                         }
                     }
@@ -722,6 +834,7 @@ impl KeyboardCore {
                 if p < PROFILE_COUNT {
                     let names: [&[u8]; PROFILE_COUNT] = [b"Gaming RT", b"Typing", b"Analog Pad"];
                     self.hall.profiles[p] = AnalogProfile::default_named(names[p]);
+                    self.hall.profiles_hr[p] = ProfileHr::default();
                     self.hall.mark_dirty();
                     reply[2] = 0;
                     fx.save_nvm = true;
@@ -835,6 +948,85 @@ impl KeyboardCore {
                 reply[7..9].copy_from_slice(&cal.full_adc.to_le_bytes());
                 reply[9..13].copy_from_slice(&cal.scale().to_le_bytes());
             }
+            0x50 => {
+                // SET_TRAVEL_HR (0.01 mm precision):
+                // [p, mode, act_lo, act_hi, rtp_lo, rtp_hi, rtr_lo, rtr_hi, is_global, row_masks(ROWS*3)]
+                let p = req[2] as usize;
+                if p >= PROFILE_COUNT {
+                    reply[2] = 1;
+                    return;
+                }
+                let mode = BasicMode::from_u8(req[3]);
+                let act_hr = u16::from_le_bytes([req[4], req[5]]).min(395);
+                let rtp_hr = u16::from_le_bytes([req[6], req[7]]).min(395);
+                let rtr_hr = u16::from_le_bytes([req[8], req[9]]).min(395);
+                let is_global = req[10] != 0;
+                let to_tenth = |v: u16| -> u8 { if v == 0 { 0 } else { ((v + 5) / 10).clamp(1, 39) as u8 } };
+
+                let prof = &mut self.hall.profiles[p];
+                let hr = &mut self.hall.profiles_hr[p];
+                if is_global {
+                    if mode == BasicMode::Global || act_hr == 0 || rtp_hr == 0 {
+                        reply[2] = 1;
+                        return;
+                    }
+                    let rtr_eff = if rtr_hr == 0 { rtp_hr } else { rtr_hr };
+                    prof.global.mode = mode;
+                    prof.global.actuation = to_tenth(act_hr);
+                    prof.global.rt_press = to_tenth(rtp_hr);
+                    prof.global.rt_release = to_tenth(rtr_eff);
+                    hr.global = KeyTravelHr {
+                        act_001: act_hr,
+                        rt_press_001: rtp_hr,
+                        rt_release_001: rtr_eff,
+                    };
+                } else {
+                    for r in 0..ROWS {
+                        let o = 11 + r * 3;
+                        if o + 2 >= REPORT_SIZE {
+                            break;
+                        }
+                        let mask = (req[o] as u32) | ((req[o + 1] as u32) << 8) | ((req[o + 2] as u32) << 16);
+                        for c in 0..COLS {
+                            if (mask & (1u32 << c)) != 0 {
+                                let cell = r * COLS + c;
+                                let k = &mut prof.keys[cell];
+                                k.mode = mode;
+                                k.actuation = to_tenth(act_hr);
+                                k.rt_press = to_tenth(rtp_hr);
+                                k.rt_release = to_tenth(rtr_hr);
+                                hr.keys[cell] = KeyTravelHr {
+                                    act_001: act_hr,
+                                    rt_press_001: rtp_hr,
+                                    rt_release_001: rtr_hr,
+                                };
+                            }
+                        }
+                    }
+                }
+                self.hall.mark_dirty();
+                reply[2] = 0;
+            }
+            0x51 => {
+                // GET_TRAVEL_HR: [p, is_global, row, col] -> [status, mode, act_le16, rtp_le16, rtr_le16]
+                let p = req[2] as usize;
+                let is_global = req[3] != 0;
+                let (r, c) = (req[4] as usize, req[5] as usize);
+                if p >= PROFILE_COUNT || (!is_global && (r >= ROWS || c >= COLS)) {
+                    reply[2] = 1;
+                    return;
+                }
+                let (mode, act, rtp, rtr) = if is_global {
+                    self.hall.resolve_global_hr(p)
+                } else {
+                    self.hall.resolve_hr(p, r, c)
+                };
+                reply[2] = 0;
+                reply[3] = mode as u8;
+                reply[4..6].copy_from_slice(&act.to_le_bytes());
+                reply[6..8].copy_from_slice(&rtp.to_le_bytes());
+                reply[8..10].copy_from_slice(&rtr.to_le_bytes());
+            }
             _ => reply[0] = ID_UNHANDLED,
         }
     }
@@ -913,5 +1105,47 @@ mod tests {
         // Unhandled 0xA7 subcommand (0x04 = LANGUAGE_SET) must return ID_UNHANDLED
         core.handle_raw_hid(&make_req(&[0xA7, 0x04, 0]), 0, &mut rep);
         assert_eq!(rep[0], ID_UNHANDLED);
+
+        // High-res 0.01 mm travel (0xA9 0x50/0x51) + GET_PROFILE_RAW byte 6 payload offset
+        let (_, _) = core.handle_raw_hid(
+            &make_req(&[0xA9, 0x50, 0, 3, 35, 0, 15, 0, 25, 0, 1]),
+            0,
+            &mut rep,
+        );
+        assert_eq!(rep[2], 0);
+        core.handle_raw_hid(&make_req(&[0xA9, 0x51, 0, 1, 0, 0]), 0, &mut rep);
+        assert_eq!(rep[2], 0);
+        assert_eq!(rep[3], 3);
+        assert_eq!(u16::from_le_bytes([rep[4], rep[5]]), 35);
+        assert_eq!(u16::from_le_bytes([rep[6], rep[7]]), 15);
+        assert_eq!(u16::from_le_bytes([rep[8], rep[9]]), 25);
+
+        let mut raw_full = [0u8; PROFILE_RAW_SIZE];
+        let mut off = 0usize;
+        while off < PROFILE_RAW_SIZE {
+            let n = (PROFILE_RAW_SIZE - off).min(26);
+            core.handle_raw_hid(
+                &make_req(&[0xA9, 0x12, 0, (off & 0xFF) as u8, (off >> 8) as u8, n as u8]),
+                0,
+                &mut rep,
+            );
+            raw_full[off..off + n].copy_from_slice(&rep[6..6 + n]);
+            off += n;
+        }
+        let decoded = AnalogProfile::decode_raw(&raw_full).expect("GET_PROFILE_RAW CRC16 must decode cleanly");
+        assert_eq!(decoded.global.actuation, 4); // 0.35 mm rounded to 0.4 mm in legacy wire view
+
+        // Tachyon Mode toggle (0xAC "TACH") + Perf telemetry (0xAC "PERF")
+        let (_, fx_t) = core.handle_raw_hid(&make_req(&[0xAC, b'T', b'A', b'C', b'H', 1]), 0, &mut rep);
+        assert_eq!(rep[1], 0);
+        assert_eq!(rep[2], 1);
+        assert!(fx_t.save_nvm && fx_t.refresh_rgb);
+        core.perf.record_scan(12000, 3000, 2000, 17000, 27000);
+        core.handle_raw_hid(&make_req(&[0xAC, b'P', b'E', b'R', b'F', 1]), 0, &mut rep);
+        assert_eq!(rep[1], 0);
+        assert_eq!(rep[2], 1);
+        assert_eq!(u32::from_le_bytes([rep[16], rep[17], rep[18], rep[19]]), 17000);
+        assert_eq!(u32::from_le_bytes([rep[20], rep[21], rep[22], rep[23]]), 0);
+        assert_eq!(core.perf.max_scan_total_cyc, 0); // reset_peaks requested via req[5] == 1
     }
 }

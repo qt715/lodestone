@@ -114,6 +114,20 @@ pub struct KeymapEngine {
 }
 
 impl KeymapEngine {
+    /// Initialize a zeroed `KeymapEngine` directly in-place (for bare-metal `.bss` without large stack copies).
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        unsafe {
+            core::ptr::write_bytes(dst, 0, 1);
+            let eng = &mut *dst;
+            eng.layers = default_keymap();
+            eng.encoders = default_encoders();
+            eng.nkro_enabled = true;
+            eng.report_dirty = true;
+        }
+    }
+
+    #[inline(never)]
     pub fn new() -> Self {
         Self {
             layers: default_keymap(),

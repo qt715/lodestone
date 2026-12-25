@@ -304,37 +304,45 @@ pub fn init_adc1_dma() {
     }
 }
 
-/// Capture all 7 mux banks × 16 ADC channels = 112 samples into `dma_frame` via ADC1 + DMA1_CH6 (`0x4002_606C`).
-/// Takes ~65 µs total (~4 µs mux settle + ~5 µs 16-ch DMA burst per bank), leaving ~60 µs headroom in 125 µs (8 kHz)!
-pub fn scan_all_7_banks(dma_frame: &mut [u16; 112]) {
-    // AT32F405 DMA1 channel stride is 0x14: CH1=0x08, CH2=0x1C, CH3=0x30, CH4=0x44, CH5=0x58, CH6=0x6C.
+/// Arm `DMA1_CH6` and trigger a non-blocking 16-channel `ADC1` regular sequence burst into `dst_16`.
+/// Caller must ensure the 74HC4051 mux has settled (>= 4 µs after `select_mux_bank`) before calling.
+#[inline(always)]
+pub fn trigger_adc_bank(dst_16: *mut u16) {
     let ch6 = DMA1_BASE + 0x6C;
+    unsafe {
+        wr(ch6 + 0x00, 0);
+        wr(DMA1_BASE + 0x04, 0xF << 20);
+        wr(ch6 + 0x04, 16); // 16 half-words
+        wr(ch6 + 0x08, (ADC1_BASE + 0x4C) as u32); // ADC1->ODT
+        wr(ch6 + 0x0C, dst_16 as u32);
+        // CTRL: CHEN(0) | MINCM(7) | PWIDTH=16b(8) | MWIDTH=16b(10) | VERY_HIGH(12..13)
+        wr(ch6 + 0x00, (1 << 0) | (1 << 7) | (1 << 8) | (1 << 10) | (3 << 12));
+        wr(ADC1_BASE + 0x00, 0);
+        modify(ADC1_BASE + 0x08, 0, 1 << 22); // ADC1->CTRL2.OCSWT
+    }
+}
+
+/// Wait for the in-flight 16-channel `DMA1_CH6` burst started by `trigger_adc_bank` to complete.
+#[inline(always)]
+pub fn wait_adc_bank() {
+    let ch6 = DMA1_BASE + 0x6C;
+    unsafe {
+        let mut guard = 20_000u32;
+        while (rd(DMA1_BASE + 0x00) & (1 << 21)) == 0 && guard > 0 {
+            guard -= 1;
+        }
+        wr(ch6 + 0x00, 0);
+        wr(DMA1_BASE + 0x04, 0xF << 20);
+    }
+}
+
+/// Capture all 7 mux banks × 16 ADC channels = 112 samples into `dma_frame` via ADC1 + DMA1_CH6 (`0x4002_606C`).
+pub fn scan_all_7_banks(dma_frame: &mut [u16; 112]) {
     for bank in 0..7usize {
         select_mux_bank(bank as u8);
-        // Short 4 µs analog settling for the 74HC4051 mux before sampling.
         delay_us(4);
-        unsafe {
-            // Disable CH6, clear CH6 interrupt flags (DMA1_CLR bits 20..23 = 0xF << 20).
-            wr(ch6 + 0x00, 0);
-            wr(DMA1_BASE + 0x04, 0xF << 20);
-            wr(ch6 + 0x04, 16); // 16 half-words
-            wr(ch6 + 0x08, (ADC1_BASE + 0x4C) as u32); // ADC1->ODT
-            wr(ch6 + 0x0C, dma_frame.as_mut_ptr().add(bank * 16) as u32);
-            // CTRL: CHEN(0) | MINCM(7) | PWIDTH=16b(8) | MWIDTH=16b(10) | VERY_HIGH(12..13)
-            wr(ch6 + 0x00, (1 << 0) | (1 << 7) | (1 << 8) | (1 << 10) | (3 << 12));
-
-            // Clear ADC1 status & trigger software regular sequence conversion (OCSWT = bit 22).
-            wr(ADC1_BASE + 0x00, 0);
-            modify(ADC1_BASE + 0x08, 0, 1 << 22);
-
-            // Wait for DMA1_CH6 Full Transfer Complete (DMA1_STS bit 21 = FDTF6).
-            let mut guard = 20_000u32;
-            while (rd(DMA1_BASE + 0x00) & (1 << 21)) == 0 && guard > 0 {
-                guard -= 1;
-            }
-            wr(ch6 + 0x00, 0);
-            wr(DMA1_BASE + 0x04, 0xF << 20);
-        }
+        trigger_adc_bank(unsafe { dma_frame.as_mut_ptr().add(bank * 16) });
+        wait_adc_bank();
     }
 }
 

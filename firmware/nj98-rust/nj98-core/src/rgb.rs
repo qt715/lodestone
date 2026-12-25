@@ -205,6 +205,38 @@ pub struct RgbEngine {
 }
 
 impl RgbEngine {
+    /// Initialize a zeroed `RgbEngine` directly in-place (for bare-metal `.bss` without large stack copies).
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        unsafe {
+            core::ptr::write_bytes(dst, 0, 1);
+            let eng = &mut *dst;
+            eng.enabled = true;
+            eng.effect = 5;
+            eng.brightness = 210;
+            eng.speed = 145;
+            eng.color = Hsv { h: 172, s: 235, v: 255 };
+            eng.per_key_type = 2;
+            for c in eng.per_key_colors.iter_mut() {
+                *c = Hsv { h: 172, s: 230, v: 255 };
+            }
+            eng.indicator_color = Hsv { h: 0, s: 0, v: 255 };
+            eng.rng = 0x1357_9BDF;
+            for i in 0..LED_COUNT {
+                eng.stars[i] = eng.next_f32();
+            }
+            for c in 0..18 {
+                eng.rain_y[c] = eng.next_f32() * 1.4 - 0.2;
+                eng.rain_spd[c] = 0.45 + eng.next_f32() * 0.65;
+            }
+            eng.mixed[0][0] = MixedSlot { effect: 5, hue: 172, sat: 235, speed: 150, duration_ms: 0 };
+            eng.mixed[1][0] = MixedSlot { effect: 7, hue: 210, sat: 240, speed: 150, duration_ms: 0 };
+            eng.mixed[2][0] = MixedSlot { effect: 12, hue: 140, sat: 235, speed: 140, duration_ms: 0 };
+            eng.mixed[3][0] = MixedSlot { effect: 3, hue: 190, sat: 240, speed: 160, duration_ms: 0 };
+        }
+    }
+
+    #[inline(never)]
     pub fn new() -> Self {
         let mut eng = Self {
             enabled: true,
@@ -284,25 +316,24 @@ impl RgbEngine {
 
     /// Hot data-oriented frame step consuming packed `[u32; 4]` pressed bitset from `HallEngine`.
     pub fn step_bits(&mut self, dt_s: f32, travel_norm: &[f32; KEY_COUNT], pressed_bits: &[u32; BITSET_WORDS]) {
+        if self.begin_frame_bits(dt_s, travel_norm, pressed_bits) {
+            self.render_range(0, LED_COUNT);
+            self.finish_frame();
+        }
+    }
+
+    /// Phase 0a of a time-sliced 125 Hz frame: advance animation timers, rising-edge ripples, and
+    /// rain/starlight state (~3-5 µs). Returns `false` when LEDs are off (frame already cleared).
+    #[inline(never)]
+    pub fn begin_frame_timers(&mut self, dt_s: f32, pressed_bits: &[u32; BITSET_WORDS]) -> bool {
         let speed_mul = 0.25 + (self.speed as f32) * (2.25 / 255.0);
         self.time_s += dt_s * speed_mul;
         if self.time_s > 3600.0 {
             self.time_s -= 3600.0;
         }
 
-        // 1. Decay reactive energy & typing heatmap (tight linear loops).
-        let energy_decay = (dt_s * (1.2 + speed_mul * 0.9)).min(1.0);
-        let heat_decay = (dt_s * 0.12).min(1.0);
-        for i in 0..KEY_COUNT {
-            let t = travel_norm[i];
-            let e = self.energy_key[i];
-            self.energy_key[i] = if t > e { t } else { (e - energy_decay).max(0.0) };
-            self.heat_key[i] = (self.heat_key[i] - heat_decay).max(0.0);
-        }
-
-        // 2. Spawn ripples ONLY on rising press edges via bitset scan (0 iterations when idle!).
+        // Spawn ripples ONLY on rising press edges via bitset scan (0 iterations when idle!).
         let base_h = self.color.h as f32 * (1.0 / 255.0);
-        let base_s = self.color.s as f32 * (1.0 / 255.0);
         for w in 0..BITSET_WORDS {
             let mut rising = pressed_bits[w] & !self.prev_pressed_bits[w];
             self.prev_pressed_bits[w] = pressed_bits[w];
@@ -321,7 +352,6 @@ impl RgbEngine {
                         self.ripples[self.ripple_count] = rip;
                         self.ripple_count += 1;
                     } else {
-                        // Evict oldest ripple (slot 0) via shift-left or overwrite oldest.
                         let mut oldest = 0;
                         for j in 1..MAX_RIPPLES {
                             if self.ripples[j].age > self.ripples[oldest].age {
@@ -334,7 +364,7 @@ impl RgbEngine {
             }
         }
 
-        // 3. Advance & swap-remove compact active ripples.
+        // Advance & swap-remove compact active ripples.
         let rip_step = dt_s * (0.85 + speed_mul * 0.55);
         let mut r_idx = 0;
         while r_idx < self.ripple_count {
@@ -347,7 +377,7 @@ impl RgbEngine {
             }
         }
 
-        // 4. Advance rain & starlight only when those effects are active (skip wasted work!).
+        // Advance rain & starlight only when those effects are active.
         if self.effect == 14 || self.effect == MIXED_MODE {
             for c in 0..18 {
                 self.rain_y[c] += dt_s * self.rain_spd[c] * speed_mul;
@@ -367,29 +397,68 @@ impl RgbEngine {
 
         if !self.enabled || self.effect == 0 || self.brightness == 0 {
             self.frame.fill(Rgb::default());
-            return;
+            return false;
         }
+        true
+    }
 
-        // 5. Gather travel & energy into LED-ordered scratch once (linearizes all inner shader loops!).
-        for led in 0..LED_COUNT {
+    /// Phase 0b/0c of a time-sliced 125 Hz frame: decay reactive energy & heatmap and gather
+    /// LED-ordered travel & energy for LEDs `start..end` (split across 2 scans for <12 µs/scan).
+    #[inline(never)]
+    pub fn gather_energy_range(&mut self, dt_s: f32, travel_norm: &[f32; KEY_COUNT], start: usize, end: usize) {
+        let speed_mul = 0.25 + (self.speed as f32) * (2.25 / 255.0);
+        let energy_decay = (dt_s * (1.2 + speed_mul * 0.9)).min(1.0);
+        let heat_decay = (dt_s * 0.12).min(1.0);
+        let end = end.min(LED_COUNT);
+        for led in start..end {
             let ki = LED_TO_KEY[led] as usize;
             if ki < KEY_COUNT {
-                self.led_travel[led] = travel_norm[ki];
-                self.led_energy[led] = self.energy_key[ki];
+                let t = travel_norm[ki];
+                let e = self.energy_key[ki];
+                let ne = if t > e { t } else { (e - energy_decay).max(0.0) };
+                self.energy_key[ki] = ne;
+                self.heat_key[ki] = (self.heat_key[ki] - heat_decay).max(0.0);
+                self.led_travel[led] = t;
+                self.led_energy[led] = ne;
             } else {
                 self.led_travel[led] = 0.0;
                 self.led_energy[led] = 0.0;
             }
         }
+    }
 
+    /// Single-shot frame setup (convenience wrapper over `begin_frame_timers` + `gather_energy_range`).
+    pub fn begin_frame_bits(
+        &mut self,
+        dt_s: f32,
+        travel_norm: &[f32; KEY_COUNT],
+        pressed_bits: &[u32; BITSET_WORDS],
+    ) -> bool {
+        let active = self.begin_frame_timers(dt_s, pressed_bits);
+        if active {
+            self.gather_energy_range(dt_s, travel_norm, 0, LED_COUNT);
+        }
+        active
+    }
+
+    /// Render a slice `start..end` of LEDs for the current frame (call across 4-8 scans to eliminate
+    /// any 125 µs jitter spikes on Cortex-M4F while preserving identical 125 Hz frame output).
+    #[inline(never)]
+    pub fn render_range(&mut self, start: usize, end: usize) {
+        let end = end.min(LED_COUNT);
+        if start >= end {
+            return;
+        }
+        let base_h = self.color.h as f32 * (1.0 / 255.0);
+        let base_s = self.color.s as f32 * (1.0 / 255.0);
         let master = self.brightness as f32 * (1.0 / 255.0);
         let t = self.time_s;
 
-        // 6. Hoisted effect dispatch: 1 branch per frame instead of 98!
+        // 6. Hoisted effect dispatch: 1 branch per slice instead of per LED!
         match self.effect {
             LIVE_STREAM_MODE => {
                 let scale = self.brightness as u32;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let p = self.live_frame[led];
                     self.frame[led] = Rgb {
                         r: ((p.r as u32 * scale) >> 8) as u8,
@@ -398,24 +467,24 @@ impl RgbEngine {
                     };
                 }
             }
-            PER_KEY_MODE => self.render_per_key(master, t),
-            MIXED_MODE => self.render_mixed(master, t),
+            PER_KEY_MODE => self.render_per_key(master, t, start, end),
+            MIXED_MODE => self.render_mixed(master, t, start, end),
             1 => {
                 // Solid Color
                 let (r, g, b) = hsv_f32_to_rgb(base_h, base_s, 1.0);
                 let px = Rgb { r: gamma_u8(r * master), g: gamma_u8(g * master), b: gamma_u8(b * master) };
-                self.frame.fill(px);
+                self.frame[start..end].fill(px);
             }
             2 => {
                 // Breathing
                 let v = 0.08 + 0.92 * (0.5 + 0.5 * fast_sin(t * 2.1));
                 let (r, g, b) = hsv_f32_to_rgb(base_h, base_s, v);
                 let px = Rgb { r: gamma_u8(r * master), g: gamma_u8(g * master), b: gamma_u8(b * master) };
-                self.frame.fill(px);
+                self.frame[start..end].fill(px);
             }
             3 => {
                 // Wooting Analog Depth Glow
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let d = self.led_travel[led].max(self.led_energy[led] * 0.45);
                     let (r, g, b) = hsv_f32_to_rgb(
                         wrap01(base_h + d * 0.22),
@@ -429,7 +498,7 @@ impl RgbEngine {
                 // Wooting Analog Gradient
                 let t06 = t * 0.6;
                 let press_h = wrap01(base_h + 0.42);
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let x = LED_X[led];
                     let y = LED_Y[led];
                     let tr = self.led_travel[led];
@@ -446,7 +515,7 @@ impl RgbEngine {
                 let t065 = t * 0.65;
                 let t085 = t * 0.85;
                 let t035 = t * 0.35;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let x = LED_X[led];
                     let y = LED_Y[led];
                     let tr = self.led_travel[led];
@@ -468,7 +537,7 @@ impl RgbEngine {
                 let t12 = t * 1.2;
                 let t20 = t * 2.0;
                 let ht = base_h + t * 0.04;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let x = LED_X[led];
                     let y = LED_Y[led];
                     let v1 = fast_sin(x * 7.0 + t14);
@@ -490,7 +559,7 @@ impl RgbEngine {
                 // Dual-Layer Gradient + Ripple
                 let ht = base_h + t * 0.06;
                 let sat = base_s * 0.9;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let x = LED_X[led];
                     let y = LED_Y[led];
                     let (mut r, mut g, mut b) = hsv_f32_to_rgb(wrap01(ht + x * 0.28 + y * 0.12), sat, 0.38);
@@ -505,7 +574,7 @@ impl RgbEngine {
             8 => {
                 // Dual-Layer Gradient + Analog Trail
                 let ht = base_h + t * 0.05;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let bg_h = wrap01(ht + LED_X[led] * 0.22);
                     let tr = self.led_travel[led];
                     let m = self.led_energy[led].max(tr);
@@ -517,7 +586,7 @@ impl RgbEngine {
             9 => {
                 // Rainbow Wave
                 let shift = -t * 0.38;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let h = wrap01(LED_X[led] * 0.85 + LED_Y[led] * 0.18 + shift);
                     let (r, g, b) = hsv_f32_to_rgb(h, 0.96, 1.0);
                     self.frame[led] = to_rgb_gamma(r, g, b, master);
@@ -526,7 +595,7 @@ impl RgbEngine {
             10 => {
                 // Rainbow Pinwheel (zero atan2f — uses precomputed LED_ANG_TURNS!)
                 let shift = -t * 0.35;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let (r, g, b) = hsv_f32_to_rgb(wrap01(LED_ANG_TURNS[led] + shift), 0.96, 1.0);
                     self.frame[led] = to_rgb_gamma(r, g, b, master);
                 }
@@ -534,7 +603,7 @@ impl RgbEngine {
             11 => {
                 // Rainbow Spiral (zero atan2f, zero sqrtf — pure SoA FMA!)
                 let shift = -t * 0.45;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let h = wrap01(LED_ANG_TURNS[led] + LED_RAD[led] * 1.4 + shift);
                     let (r, g, b) = hsv_f32_to_rgb(h, 0.96, 1.0);
                     self.frame[led] = to_rgb_gamma(r, g, b, master);
@@ -544,7 +613,7 @@ impl RgbEngine {
                 // Ocean Bioluminescence
                 let t12 = t * 1.2;
                 let t07 = t * 0.7;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let x = LED_X[led];
                     let y = LED_Y[led];
                     let swell = 0.5 + 0.5 * fast_sin(x * 5.2 - t12 + fast_cos(y * 3.8 + t07));
@@ -563,7 +632,7 @@ impl RgbEngine {
                 // Embers / Fireplace
                 let t22 = t * 2.2;
                 let t41 = t * 4.1;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let x = LED_X[led];
                     let y = LED_Y[led];
                     let flame = 0.5 + 0.3 * fast_sin(x * 9.0 + t22) + 0.2 * fast_sin(y * 7.5 + t41 + x * 4.0);
@@ -580,7 +649,7 @@ impl RgbEngine {
             14 => {
                 // Digital Rain / Matrix (uses LED_COL directly!)
                 const INV_TRAIL: f32 = 1.0 / 0.62;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let dist = self.rain_y[LED_COL[led] as usize] - LED_Y[led];
                     let trail = if dist >= 0.0 && dist < 0.62 { 1.0 - dist * INV_TRAIL } else { 0.0 };
                     let head: f32 = if dist >= 0.0 && dist < 0.11 { 1.0 } else { 0.0 };
@@ -593,7 +662,7 @@ impl RgbEngine {
             }
             15 => {
                 // Starlight / Bokeh Twinkle
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let tw = fast_sin_turns(self.stars[led] * 0.5);
                     let v = 0.06 + 0.94 * tw * tw * tw;
                     let h = wrap01(base_h + ((led as f32 * 0.013) % 0.18));
@@ -604,7 +673,7 @@ impl RgbEngine {
             }
             16 => {
                 // Typing Heatmap
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let ki = LED_TO_KEY[led] as usize;
                     let hval = if ki < KEY_COUNT { self.heat_key[ki] } else { 0.0 };
                     let q = hval.max(self.led_travel[led] * 0.8);
@@ -618,7 +687,7 @@ impl RgbEngine {
             }
             17 => {
                 // Reactive Analog Touch
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let tr = self.led_travel[led];
                     let v = self.led_energy[led].max(tr);
                     let (r, g, b) = hsv_f32_to_rgb(wrap01(base_h + tr * 0.14), base_s * (1.0 - 0.35 * tr), v);
@@ -627,7 +696,7 @@ impl RgbEngine {
             }
             18 => {
                 // Reactive Multi-Ripple
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let (rr, rg, rb) = self.sample_ripples_rgb(LED_X[led], LED_Y[led]);
                     let e = self.led_energy[led].max(self.led_travel[led]) * 0.6;
                     let (er, eg, eb) = hsv_f32_to_rgb(base_h, base_s, e);
@@ -637,7 +706,7 @@ impl RgbEngine {
             19 => {
                 // Reactive Nexus
                 let nrip = self.ripple_count;
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let x = LED_X[led];
                     let y = LED_Y[led];
                     let (mut ar, mut ag, mut ab) = (0.0f32, 0.0f32, 0.0f32);
@@ -660,7 +729,7 @@ impl RgbEngine {
                 // Dual Beacon (uses precomputed LED_ANG_TURNS — zero atan2f!)
                 let shift = t * (1.8 * INV_TAU);
                 let h_alt = wrap01(base_h + 0.5);
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let beam = 0.5 + 0.5 * fast_sin_turns(2.0 * (LED_ANG_TURNS[led] - shift) + 0.25);
                     let h = if beam > 0.5 { base_h } else { h_alt };
                     let (r, g, b) = hsv_f32_to_rgb(h, base_s, 0.15 + 0.85 * beam * beam);
@@ -669,13 +738,18 @@ impl RgbEngine {
             }
             _ => {
                 // 21: Rainbow Splash
-                for led in 0..LED_COUNT {
+                for led in start..end {
                     let (rr, rg, rb) = self.sample_ripples_rgb(LED_X[led], LED_Y[led]);
                     self.frame[led] = to_rgb_gamma(rr.min(1.0), rg.min(1.0), rb.min(1.0), master);
                 }
             }
         }
+    }
 
+    /// Final phase of a time-sliced frame: apply Caps/Num Lock indicator overlays and 5 V current limiter.
+    #[inline(never)]
+    pub fn finish_frame(&mut self) {
+        let master = self.brightness as f32 * (1.0 / 255.0);
         // 7. Apply Caps Lock / Num Lock indicator overlays unless disabled.
         let ind = self.indicator_color;
         if (self.host_leds & 0x03) != 0 {
@@ -693,9 +767,9 @@ impl RgbEngine {
         self.apply_power_budget(13600);
     }
 
-    fn render_per_key(&mut self, master: f32, t: f32) {
+    fn render_per_key(&mut self, master: f32, t: f32, start: usize, end: usize) {
         let breath = 0.15 + 0.85 * (0.5 + 0.5 * fast_sin(t * 2.2));
-        for led in 0..LED_COUNT {
+        for led in start..end {
             let c = self.per_key_colors[led];
             let h = c.h as f32 * (1.0 / 255.0);
             let s = c.s as f32 * (1.0 / 255.0);
@@ -718,8 +792,8 @@ impl RgbEngine {
         }
     }
 
-    fn render_mixed(&mut self, master: f32, t: f32) {
-        for led in 0..LED_COUNT {
+    fn render_mixed(&mut self, master: f32, t: f32, start: usize, end: usize) {
+        for led in start..end {
             let reg = (self.regions[led] as usize).min(MIXED_REGIONS - 1);
             let slot = self.mixed[reg][0];
             let eff = if slot.effect == 0 { 1 } else { slot.effect.min(21) };
@@ -849,10 +923,11 @@ impl RgbEngine {
         }
     }
 
-    /// Word-aligned WS2812B SPI2 DMA encoder: 6 single-cycle `u32` stores per LED (588 stores total).
+    /// Word-aligned WS2812B SPI2 DMA encoder for LED slice `start..end` (6 `u32` stores per LED).
     #[inline]
-    pub fn encode_ws2812_spi_words(&self, out: &mut [u32; WS2812_SPI_WORDS]) {
-        for i in 0..LED_COUNT {
+    pub fn encode_ws2812_spi_words_range(&self, out: &mut [u32; WS2812_SPI_WORDS], start: usize, end: usize) {
+        let end = end.min(LED_COUNT);
+        for i in start..end {
             let p = self.frame[i];
             let base = i * 6;
             out[base] = NIBBLE_LUT_U32[(p.g >> 4) as usize];
@@ -862,6 +937,12 @@ impl RgbEngine {
             out[base + 4] = NIBBLE_LUT_U32[(p.b >> 4) as usize];
             out[base + 5] = NIBBLE_LUT_U32[(p.b & 0x0F) as usize];
         }
+    }
+
+    /// Word-aligned WS2812B SPI2 DMA encoder: 6 single-cycle `u32` stores per LED (588 stores total).
+    #[inline]
+    pub fn encode_ws2812_spi_words(&self, out: &mut [u32; WS2812_SPI_WORDS]) {
+        self.encode_ws2812_spi_words_range(out, 0, LED_COUNT);
     }
 
     /// Byte-slice WS2812B SPI2 DMA encoder (GRB order, `0xF0` = 1, `0xC0` = 0).
@@ -985,6 +1066,34 @@ mod tests {
             eng.step(0.008, &travel, &pressed);
             let sum: u32 = eng.frame.iter().map(|p| p.r as u32 + p.g as u32 + p.b as u32).sum();
             assert!(sum <= 13600, "effect {eff} exceeded power budget: {sum}");
+        }
+    }
+
+    #[test]
+    fn time_sliced_render_matches_single_shot_across_all_25_effects() {
+        let mut travel = [0.0f32; KEY_COUNT];
+        let mut bits = [0u32; BITSET_WORDS];
+        for k in [0usize, 10, 35, 55, 72] {
+            travel[k] = 0.75;
+            bits[k >> 5] |= 1u32 << (k & 31);
+        }
+        for eff in 0..=MAX_EFFECT_ID {
+            let mut full = RgbEngine::new();
+            let mut sliced = RgbEngine::new();
+            full.effect = eff;
+            sliced.effect = eff;
+            full.host_leds = 0x03;
+            sliced.host_leds = 0x03;
+
+            full.step_bits(0.008, &travel, &bits);
+            if sliced.begin_frame_bits(0.008, &travel, &bits) {
+                sliced.render_range(0, 25);
+                sliced.render_range(25, 50);
+                sliced.render_range(50, 75);
+                sliced.render_range(75, LED_COUNT);
+                sliced.finish_frame();
+            }
+            assert_eq!(full.frame, sliced.frame, "sliced mismatch on effect {eff}");
         }
     }
 }

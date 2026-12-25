@@ -10,7 +10,7 @@ use nj98_core::hall::GamepadReport;
 use nj98_core::keymap::{HidKeyboardState, NKRO_BYTES};
 use nj98_core::protocol::REPORT_SIZE;
 
-use crate::at32f405::{delay_us, modify, rd, wr, CRM_BASE, OTGHS1_BASE};
+use crate::at32f405::{cycles, delay_us, modify, rd, wr, CRM_BASE, OTGHS1_BASE};
 
 // ---- DWC2 OTGHS1 register offsets ----
 const GAHBCFG: usize = OTGHS1_BASE + 0x008;
@@ -141,6 +141,8 @@ pub struct UsbHsDevice {
     pending_raw_out: Option<[u8; REPORT_SIZE]>,
     pending_ep0_out_leds: bool,
     last_nkro: bool,
+    sof_pending: bool,
+    last_sof_cyc: u32,
     last_kbd: HidKeyboardState,
     last_gp: GamepadReport,
 }
@@ -156,8 +158,21 @@ impl UsbHsDevice {
             pending_raw_out: None,
             pending_ep0_out_leds: false,
             last_nkro: true,
+            sof_pending: false,
+            last_sof_cyc: 0,
             last_kbd: HidKeyboardState { mods: 0, nkro: [0; NKRO_BYTES], boot_keys: [0; 6], consumer: 0 },
             last_gp: GamepadReport { axes: [0; 6], buttons: 0 },
+        }
+    }
+
+    /// Consume the latest 125 µs USB 2.0 HS SOF DWT cycle timestamp, if a new SOF arrived.
+    #[inline(always)]
+    pub fn take_sof_cyc(&mut self) -> Option<u32> {
+        if self.sof_pending {
+            self.sof_pending = false;
+            Some(self.last_sof_cyc)
+        } else {
+            None
         }
     }
 
@@ -236,6 +251,13 @@ impl UsbHsDevice {
         unsafe {
             let sts = rd(GINTSTS);
 
+            // USB 2.0 HS Start-of-Frame (GINTSTS bit 3, 125 µs microframe): capture DWT timestamp for SOF phase-lock.
+            if (sts & (1 << 3)) != 0 {
+                wr(GINTSTS, 1 << 3);
+                self.last_sof_cyc = cycles();
+                self.sof_pending = true;
+            }
+
             // USB Reset (exact stock 0x0801DC2A sequence: clear RWKUPSIG, re-init+flush FIFOs, addr 0, arm EP0 OUT)
             if (sts & (1 << 12)) != 0 {
                 wr(GINTSTS, 1 << 12);
@@ -253,6 +275,7 @@ impl UsbHsDevice {
                 self.boot_protocol = false;
                 self.setup_pending = false;
                 self.pending_ep0_out_leds = false;
+                self.sof_pending = false;
                 self.arm_ep0_out();
             }
 

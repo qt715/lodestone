@@ -3,19 +3,19 @@
 //! Flash layout (256 KiB internal flash, 2 KiB pages):
 //! - `0x0800_0000..0x0800_4FFF`: Vendor IAP bootloader (NEVER touched)
 //! - `0x0800_5000..0x0800_51FF`: App header (`"AT32F405 8KMKB  "`)
-//! - `0x0800_5200..0x0802_67FF`: Rust firmware code & rodata (~133.5 KiB)
-//! - `0x0802_6800..0x0802_7FFF`: Rust NVM settings slot (3 × 2 KiB = 6 KiB, CRC32-verified:
-//!   global config, 4-layer keymap + encoders + 1 KiB macros + layout_options, all 3 AnalogProfiles,
-//!   RGB + per-key/mixed/indicator config, cal, curve)
+//! - `0x0800_5200..0x0802_5FFF`: Rust firmware code & rodata (~131.5 KiB)
+//! - `0x0802_6000..0x0802_7FFF`: Rust NVM settings slot (4 × 2 KiB = 8 KiB, CRC32-verified:
+//!   global config, Tachyon Mode, 4-layer keymap + encoders + 1 KiB macros + layout_options,
+//!   all 3 AnalogProfiles + 0.01 mm high-res overrides, RGB + per-key/mixed/indicator config, cal, curve)
 //! - `0x0802_8000..0x0803_1FFF`: Stock RongYuan settings (NEVER touched)
 //! - `0x0803_2000..0x0803_FFFF`: Stock NJ98-CP V4S factory Hall calibration (read-only fallback!)
 
 use core::ptr::{read_volatile, write_volatile};
 
 use nj98_core::board::{
-    ENCODERS, KEY_COUNT, LAYERS, LED_COUNT, MACRO_BYTES, MATRIX_CELLS, PROFILE_COUNT,
+    ENCODERS, KEY_COUNT, KEY_TO_CELL, LAYERS, LED_COUNT, MACRO_BYTES, MATRIX_CELLS, PROFILE_COUNT,
 };
-use nj98_core::hall::{AnalogProfile, KeyCalibration, CURVE_POINTS, PROFILE_RAW_SIZE};
+use nj98_core::hall::{AnalogProfile, KeyCalibration, KeyTravelHr, CURVE_POINTS, PROFILE_RAW_SIZE};
 use nj98_core::protocol::KeyboardCore;
 use nj98_core::rgb::{Hsv, MixedSlot, MIXED_REGIONS, MIXED_SLOTS_PER_REGION};
 
@@ -25,15 +25,15 @@ use crate::at32f405::{rd, wr, FLASH_BASE};
 const STOCK_CAL_REST_ADDR: usize = 0x0803_2000;
 const STOCK_CAL_BOT_ADDR: usize = 0x0803_2800;
 
-/// Dedicated 6 KiB (3 × 2 KiB pages) Rust NVM region at the end of the app slot.
-/// Because `nj98-rust.bin` is ~93 KiB (`0x0800_5000..0x0801_BC00`), `dfu-util` flashes (`flash-rust.sh`)
-/// leave `0x0802_6800..0x0802_7FFF` intact so settings survive DFU firmware updates. Note that the
+/// Dedicated 8 KiB (4 × 2 KiB pages) Rust NVM region at the end of the app slot.
+/// Because `nj98-rust.bin` is ~96 KiB (`0x0800_5000..0x0801_D000`), `dfu-util` flashes (`flash-rust.sh`)
+/// leave `0x0802_6000..0x0802_7FFF` intact so settings survive DFU firmware updates. Note that the
 /// vendor IAP bootloader (`iap-flash.py`) erases all 70 app pages (`0x0800_5000..0x0802_7FFF`) on entry.
-const RUST_NVM_ADDR: usize = 0x0802_6800;
+const RUST_NVM_ADDR: usize = 0x0802_6000;
 const RUST_NVM_PAGE_SIZE: usize = 2048;
-const RUST_NVM_PAGES: usize = 3;
+const RUST_NVM_PAGES: usize = 4;
 const RUST_NVM_MAGIC: u32 = 0x4E4A_3938; // "NJ98"
-const RUST_NVM_VERSION: u16 = 3;
+const RUST_NVM_VERSION: u16 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -43,6 +43,13 @@ struct MixedSlotNvm {
     sat: u8,
     speed: u8,
     duration_ms: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ProfileHrNvm {
+    global: [u16; 3],
+    keys: [[u16; 3]; KEY_COUNT],
 }
 
 #[repr(C)]
@@ -68,7 +75,8 @@ struct NvmHeader {
     rgb_indicator_s: u8,
     rgb_indicator_v: u8,
     gc_mode: u8,
-    _pad: [u8; 3],
+    tachyon_mode: u8,
+    _pad: [u8; 2],
     layout_options: u32,
     cal_zero: [u16; KEY_COUNT],
     cal_full: [u16; KEY_COUNT],
@@ -83,6 +91,7 @@ struct NvmHeader {
     encoders: [[(u16, u16); ENCODERS]; LAYERS],
     macros: [u8; MACRO_BYTES],
     profiles_raw: [[u8; PROFILE_RAW_SIZE]; PROFILE_COUNT],
+    profiles_hr: [ProfileHrNvm; PROFILE_COUNT],
     crc32: u32,
 }
 
@@ -93,6 +102,7 @@ static mut NVM_STAGE: [u32; (core::mem::size_of::<NvmHeader>() + 3) / 4] =
     [0; (core::mem::size_of::<NvmHeader>() + 3) / 4];
 
 /// Load stock factory calibration (read-only) and overlay Rust NVM settings if present and CRC-valid.
+#[inline(never)]
 pub fn load_on_boot(core: &mut KeyboardCore) {
     // 1. Read-only fallback from stock factory calibration at 0x0803_2000 / 0x0803_2800.
     let mut rest = [0u16; 128];
@@ -137,6 +147,7 @@ pub fn load_on_boot(core: &mut KeyboardCore) {
         v: flash_hdr.rgb_indicator_v,
     };
     core.hall.gc_mode = flash_hdr.gc_mode;
+    core.tachyon_mode = flash_hdr.tachyon_mode != 0;
     core.keymap.layout_options = flash_hdr.layout_options;
 
     for i in 0..KEY_COUNT {
@@ -178,11 +189,26 @@ pub fn load_on_boot(core: &mut KeyboardCore) {
         if let Some(decoded) = AnalogProfile::decode_raw(&flash_hdr.profiles_raw[p]) {
             core.hall.profiles[p] = decoded;
         }
+        let g = flash_hdr.profiles_hr[p].global;
+        core.hall.profiles_hr[p].global = KeyTravelHr {
+            act_001: g[0].min(395),
+            rt_press_001: g[1].min(395),
+            rt_release_001: g[2].min(395),
+        };
+        for k in 0..KEY_COUNT {
+            let cell = KEY_TO_CELL[k] as usize;
+            let v = flash_hdr.profiles_hr[p].keys[k];
+            core.hall.profiles_hr[p].keys[cell] = KeyTravelHr {
+                act_001: v[0].min(395),
+                rt_press_001: v[1].min(395),
+                rt_release_001: v[2].min(395),
+            };
+        }
     }
     core.hall.mark_dirty();
 }
 
-/// Persist full keymap, macros, all 3 Hall profiles, RGB, calibration, and curve to 0x0802_6800..0x0802_7FFF.
+/// Persist full keymap, macros, all 3 Hall profiles (+ 0.01 mm overrides), Tachyon, RGB, cal, and curve to 0x0802_6000..0x0802_7FFF.
 pub fn save_nvm(core: &KeyboardCore) {
     unsafe {
         let stage_ptr = core::ptr::addr_of_mut!(NVM_STAGE) as *mut NvmHeader;
@@ -208,7 +234,8 @@ pub fn save_nvm(core: &KeyboardCore) {
         hdr.rgb_indicator_s = core.rgb.indicator_color.s;
         hdr.rgb_indicator_v = core.rgb.indicator_color.v;
         hdr.gc_mode = core.hall.gc_mode;
-        hdr._pad = [0; 3];
+        hdr.tachyon_mode = core.tachyon_mode as u8;
+        hdr._pad = [0; 2];
         hdr.layout_options = core.keymap.layout_options;
         for i in 0..KEY_COUNT {
             hdr.cal_zero[i] = core.hall.cal[i].zero_adc;
@@ -241,6 +268,13 @@ pub fn save_nvm(core: &KeyboardCore) {
         hdr.macros = core.keymap.macros;
         for p in 0..PROFILE_COUNT {
             core.hall.profiles[p].encode_raw(&mut hdr.profiles_raw[p]);
+            let gh = core.hall.profiles_hr[p].global;
+            hdr.profiles_hr[p].global = [gh.act_001, gh.rt_press_001, gh.rt_release_001];
+            for k in 0..KEY_COUNT {
+                let cell = KEY_TO_CELL[k] as usize;
+                let kh = core.hall.profiles_hr[p].keys[cell];
+                hdr.profiles_hr[p].keys[k] = [kh.act_001, kh.rt_press_001, kh.rt_release_001];
+            }
         }
 
         let payload_len = core::mem::size_of::<NvmHeader>() - 4;

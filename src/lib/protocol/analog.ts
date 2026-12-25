@@ -27,12 +27,17 @@ export const AMC = {
   CALIBRATE: 0x40,
   GET_CALIBRATE_STATE: 0x41,
   GET_CALIBRATED_VALUE: 0x42,
+  /** 0.01 mm high-resolution travel write/read (needs AMC_EXT_HIGH_RES_TRAVEL). */
+  SET_TRAVEL_HR: 0x50,
+  GET_TRAVEL_HR: 0x51,
 } as const;
 
 /** Extension flags in byte 3 of the GET_VERSION reply (Lodestone firmware patches, see firmware/keychron; stock echoes 0). */
 export const AMC_EXT_CONTINUOUS_RAPID_TRIGGER = 0x01;
 /** The firmware accepts KC.BOOTLOADER_JUMP (see protocol/keychron.ts). */
 export const AMC_EXT_BOOTLOADER_JUMP = 0x02;
+/** The firmware supports 0.01 mm travel via AMC.SET_TRAVEL_HR / AMC.GET_TRAVEL_HR. */
+export const AMC_EXT_HIGH_RES_TRAVEL = 0x04;
 
 /** Stored basic mode (2 bits). 0 on a key means "use the profile's global setting". */
 export enum BasicMode {
@@ -426,6 +431,55 @@ export class AnalogApi {
       }
     }
     return this.ok(AMC.SET_TRAVEL, args, 'travel settings');
+  }
+
+  /**
+   * Set basic mode, actuation, and RT sensitivities in `0.01 mm` hundredths (`1..395`).
+   * Requires {@link AMC_EXT_HIGH_RES_TRAVEL}. Changes live in RAM until {@link saveProfile}.
+   */
+  setTravelHr(
+    profile: number,
+    mode: BasicMode,
+    actuation001: number,
+    rtPress001: number,
+    rtRelease001: number,
+    keys: MatrixPos[] | 'global',
+  ): Promise<void> {
+    const args = new Uint8Array(9 + this.rows * 3);
+    args.set([
+      profile,
+      mode,
+      actuation001 & 0xff,
+      actuation001 >> 8,
+      rtPress001 & 0xff,
+      rtPress001 >> 8,
+      rtRelease001 & 0xff,
+      rtRelease001 >> 8,
+      keys === 'global' ? 1 : 0,
+    ]);
+    if (keys !== 'global') {
+      for (const { row, col } of keys) {
+        const o = 9 + row * 3 + (col >> 3);
+        args[o] |= 1 << (col & 7);
+      }
+    }
+    return this.ok(AMC.SET_TRAVEL_HR, args, 'high-res travel settings');
+  }
+
+  /** Read effective `0.01 mm` travel settings for global or a single key (requires {@link AMC_EXT_HIGH_RES_TRAVEL}). */
+  async getTravelHr(
+    profile: number,
+    target: MatrixPos | 'global',
+  ): Promise<{ mode: BasicMode; actuation001: number; rtPress001: number; rtRelease001: number }> {
+    const isGlobal = target === 'global';
+    const r = await this.cmd(AMC.GET_TRAVEL_HR, [profile, isGlobal ? 1 : 0, isGlobal ? 0 : target.row, isGlobal ? 0 : target.col]);
+    if (r[2] !== 0) throw new HidError('keyboard rejected high-res travel query');
+    return {
+      mode: r[3] as BasicMode,
+      actuation001: r[4] | (r[5] << 8),
+      rtPress001: r[6] | (r[7] << 8),
+      rtRelease001: r[8] | (r[9] << 8),
+    };
   }
 
   setDks(profile: number, key: MatrixPos, slot: number, dks: DksConfig): Promise<void> {

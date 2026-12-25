@@ -15,8 +15,8 @@
 //! Wire formats match Lodestone's `src/lib/protocol/analog.ts` (`0xA9` command group) byte-for-byte.
 
 use crate::board::{
-    COLS, DKS_SLOTS, DMA_FRAME_LEN, KEYS, KEY_COL, KEY_COUNT, KEY_ROW, KEY_TO_CELL, KEY_TO_DMA, MATRIX_CELLS,
-    MATRIX_TO_KEY, PROFILE_COUNT, ROWS, SOCD_SLOTS,
+    BANK_RANK_TO_KEY, COLS, DKS_SLOTS, DMA_FRAME_LEN, KEYS, KEY_COL, KEY_COUNT, KEY_ROW, KEY_TO_CELL,
+    KEY_TO_DMA, MATRIX_CELLS, MATRIX_TO_KEY, PROFILE_COUNT, ROWS, SOCD_SLOTS,
 };
 
 pub const FULL_TRAVEL_TENTHS: u8 = 40; // 4.0 mm
@@ -301,6 +301,31 @@ pub const DEFAULT_CURVE: [CurvePoint; CURVE_POINTS] = [
 pub const PROFILE_RAW_SIZE: usize =
     4 * (MATRIX_CELLS + 1) + DKS_SLOTS * DksConfig::SIZE + SOCD_SLOTS * SocdConfig::SIZE + PROFILE_NAME_LEN + 2;
 
+/// Optional 0.01 mm (hundredths of a mm) high-resolution travel override (`0` = inherit / use 0.1 mm coarse).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyTravelHr {
+    pub act_001: u16,
+    pub rt_press_001: u16,
+    pub rt_release_001: u16,
+}
+
+/// High-resolution `0.01 mm` overlay stored alongside `AnalogProfile` so the `908 B` Keychron wire
+/// format stays 100% backwards-compatible while enabling Wooting-class `0.01 mm` actuation & RT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileHr {
+    pub global: KeyTravelHr,
+    pub keys: [KeyTravelHr; MATRIX_CELLS],
+}
+
+impl Default for ProfileHr {
+    fn default() -> Self {
+        Self {
+            global: KeyTravelHr::default(),
+            keys: [KeyTravelHr::default(); MATRIX_CELLS],
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct AnalogProfile {
     pub global: KeyConfig,
@@ -467,6 +492,7 @@ pub struct HallEngine {
     // ---- Cold config / wire storage ----
     pub active_profile: u8,
     pub profiles: [AnalogProfile; PROFILE_COUNT],
+    pub profiles_hr: [ProfileHr; PROFILE_COUNT],
     pub cal: [KeyCalibration; KEY_COUNT],
     pub curve: [CurvePoint; CURVE_POINTS],
     /// Bits: bit 0 = XInput/gamepad enabled, bit 1 = allow typing alongside gamepad keys.
@@ -487,6 +513,7 @@ pub struct HallEngine {
     travel_mm: [f32; KEY_COUNT],
     rt_anchor: [f32; KEY_COUNT],
     hist_slot: u8,
+    pipelined_slot: u8,
     init_done: bool,
 
     // ---- Packed bitsets (16 B each instead of 98 B) ----
@@ -540,6 +567,43 @@ pub struct HallEngine {
 }
 
 impl HallEngine {
+    /// Initialize a zeroed `HallEngine` directly in-place (for bare-metal `.bss` without large stack copies).
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        let default_inv = 1.0 / ((DEFAULT_ZERO_ADC - DEFAULT_FULL_ADC) as f32);
+        unsafe {
+            core::ptr::write_bytes(dst, 0, 1);
+            let eng = &mut *dst;
+            let names: [&[u8]; PROFILE_COUNT] = [b"Gaming RT", b"Typing", b"Analog Pad"];
+            for p in 0..PROFILE_COUNT {
+                eng.profiles[p].global = KeyConfig::global_default();
+                for k in eng.profiles[p].keys.iter_mut() {
+                    *k = KeyConfig::inherit();
+                }
+                let n = names[p].len().min(PROFILE_NAME_LEN);
+                eng.profiles[p].name[..n].copy_from_slice(&names[p][..n]);
+            }
+            for c in eng.cal.iter_mut() {
+                *c = KeyCalibration::default_cal();
+            }
+            eng.curve = DEFAULT_CURVE;
+            eng.gc_mode = 0x02;
+            eng.calibrated_flag = 1;
+            for i in 0..KEY_COUNT {
+                eng.hist0[i] = DEFAULT_ZERO_ADC;
+                eng.hist1[i] = DEFAULT_ZERO_ADC;
+                eng.hist2[i] = DEFAULT_ZERO_ADC;
+                eng.raw_adc[i] = DEFAULT_ZERO_ADC;
+                eng.filt_adc[i] = DEFAULT_ZERO_ADC as f32;
+                eng.zero_track[i] = DEFAULT_ZERO_ADC as f32;
+                eng.inv_span[i] = default_inv;
+            }
+            eng.profile_dirty = true;
+            eng.bake_active_profile();
+        }
+    }
+
+    #[inline(never)]
     pub fn new() -> Self {
         let default_inv = 1.0 / ((DEFAULT_ZERO_ADC - DEFAULT_FULL_ADC) as f32);
         let mut eng = Self {
@@ -549,6 +613,7 @@ impl HallEngine {
                 AnalogProfile::default_named(b"Typing"),
                 AnalogProfile::default_named(b"Analog Pad"),
             ],
+            profiles_hr: [ProfileHr::default(); PROFILE_COUNT],
             cal: [KeyCalibration::default_cal(); KEY_COUNT],
             curve: DEFAULT_CURVE,
             gc_mode: 0x02, // typing allowed by default
@@ -566,6 +631,7 @@ impl HallEngine {
             travel_mm: [0.0; KEY_COUNT],
             rt_anchor: [0.0; KEY_COUNT],
             hist_slot: 0,
+            pipelined_slot: 0,
             init_done: false,
 
             pressed_bits: [0; BITSET_WORDS],
@@ -620,12 +686,79 @@ impl HallEngine {
         self.profile_dirty = true;
     }
 
+    /// Resolve effective `(mode, act_001, rt_press_001, rt_release_001)` in `0.01 mm` units (`1..=395`).
+    pub fn resolve_hr(&self, prof_idx: usize, row: usize, col: usize) -> (BasicMode, u16, u16, u16) {
+        let p = prof_idx.min(PROFILE_COUNT - 1);
+        let profile = &self.profiles[p];
+        let hr = &self.profiles_hr[p];
+        let cell = row * COLS + col;
+        let k = profile.keys[cell];
+        let g = profile.global;
+        let kh = hr.keys[cell];
+        let gh = hr.global;
+
+        let mode = if k.mode == BasicMode::Global { g.mode } else { k.mode };
+        let act = if kh.act_001 != 0 {
+            kh.act_001
+        } else if k.actuation != 0 {
+            k.actuation as u16 * 10
+        } else if gh.act_001 != 0 {
+            gh.act_001
+        } else {
+            g.actuation as u16 * 10
+        }
+        .clamp(1, 395);
+
+        let rt_p = if kh.rt_press_001 != 0 {
+            kh.rt_press_001
+        } else if k.rt_press != 0 {
+            k.rt_press as u16 * 10
+        } else if gh.rt_press_001 != 0 {
+            gh.rt_press_001
+        } else {
+            g.rt_press as u16 * 10
+        }
+        .clamp(1, 395);
+
+        let rt_r = if kh.rt_release_001 != 0 {
+            kh.rt_release_001
+        } else if k.rt_release != 0 {
+            k.rt_release as u16 * 10
+        } else if gh.rt_release_001 != 0 {
+            gh.rt_release_001
+        } else if g.rt_release != 0 {
+            g.rt_release as u16 * 10
+        } else {
+            rt_p
+        }
+        .clamp(1, 395);
+
+        (mode, act, rt_p, rt_r)
+    }
+
+    /// Resolve effective global `(mode, act_001, rt_press_001, rt_release_001)` in `0.01 mm` units.
+    pub fn resolve_global_hr(&self, prof_idx: usize) -> (BasicMode, u16, u16, u16) {
+        let p = prof_idx.min(PROFILE_COUNT - 1);
+        let g = self.profiles[p].global;
+        let gh = self.profiles_hr[p].global;
+        let act = if gh.act_001 != 0 { gh.act_001 } else { g.actuation as u16 * 10 }.clamp(1, 395);
+        let rt_p = if gh.rt_press_001 != 0 { gh.rt_press_001 } else { g.rt_press as u16 * 10 }.clamp(1, 395);
+        let rt_r = if gh.rt_release_001 != 0 {
+            gh.rt_release_001
+        } else if g.rt_release != 0 {
+            g.rt_release as u16 * 10
+        } else {
+            rt_p
+        }
+        .clamp(1, 395);
+        (g.mode, act, rt_p, rt_r)
+    }
+
     /// Re-compile cold profile + curve + calibration into flat hot SoA arrays.
     /// Called only on configuration/profile changes — never during steady-state 8 kHz scanning.
     pub fn bake_active_profile(&mut self) {
         self.profile_dirty = false;
         let prof_idx = (self.active_profile as usize).min(PROFILE_COUNT - 1);
-        let profile = &self.profiles[prof_idx];
         let allow_gp_typing = (self.gc_mode & 0x02) != 0;
 
         let mut dks_len = 0usize;
@@ -635,14 +768,19 @@ impl HallEngine {
         for i in 0..KEY_COUNT {
             let r = KEY_ROW[i] as usize;
             let c = KEY_COL[i] as usize;
-            let cell_cfg = profile.keys[KEY_TO_CELL[i] as usize];
-            let (mode, act_t, rt_p_t, rt_r_t) = profile.resolve(r, c);
-            let act_mm = act_t as f32 * 0.1;
+            let cell_cfg = self.profiles[prof_idx].keys[KEY_TO_CELL[i] as usize];
+            let (mode, act_001, rt_p_001, rt_r_001) = self.resolve_hr(prof_idx, r, c);
+            let act_mm = act_001 as f32 * 0.01;
 
             self.baked_act_mm[i] = act_mm;
-            self.baked_rel_mm[i] = (act_mm - 0.12).max(0.05);
-            self.baked_rt_press_mm[i] = rt_p_t as f32 * 0.1;
-            self.baked_rt_release_mm[i] = rt_r_t as f32 * 0.1;
+            self.baked_rel_mm[i] = if act_mm > 0.16 {
+                act_mm - 0.12
+            } else {
+                (act_mm * 0.5).max(0.01)
+            };
+            self.baked_rt_press_mm[i] = rt_p_001 as f32 * 0.01;
+            self.baked_rt_release_mm[i] = rt_r_001 as f32 * 0.01;
+            let profile = &self.profiles[prof_idx];
 
             let basic_code = match mode {
                 BasicMode::Regular | BasicMode::Global => BAKED_MODE_REGULAR,
@@ -703,6 +841,7 @@ impl HallEngine {
 
         // Pre-resolve active SOCD pairs into dense key indices.
         let mut socd_len = 0usize;
+        let profile = &self.profiles[prof_idx];
         for s in &profile.socd {
             let kind = SocdType::from_u8(s.kind);
             if kind == SocdType::None {
@@ -814,6 +953,171 @@ impl HallEngine {
         self.process_scan(&ordered);
     }
 
+    /// Begin a hardware-pipelined 7-bank scan (returns `false` when in calibration or first boot scan,
+    /// in which case caller falls back to full `scan_all_7_banks` + `process_dma_frame`).
+    #[inline]
+    pub fn begin_pipelined_scan(&mut self) -> bool {
+        if self.cal_state != CalibrationState::Off || !self.init_done {
+            return false;
+        }
+        self.scan_tick = self.scan_tick.wrapping_add(1);
+        if self.profile_dirty {
+            self.bake_active_profile();
+        }
+        let slot = self.hist_slot;
+        self.hist_slot = if slot == 2 { 0 } else { slot + 1 };
+        self.pipelined_slot = slot;
+        true
+    }
+
+    /// Process ranks `rank_start..rank_end` of completed ADC bank `bank` (`0..7`) directly from DMA buffer.
+    /// Designed to execute in parallel with the next bank's 74HC4051 mux settle and ADC1 DMA burst!
+    #[inline]
+    pub fn process_bank_ranks(&mut self, bank: usize, dma_bank: &[u16; 16], rank_start: usize, rank_end: usize) {
+        let slot = self.pipelined_slot;
+        let tick = self.scan_tick;
+        let map = &BANK_RANK_TO_KEY[bank];
+        let mut next_pressed = self.pressed_bits;
+        let mut next_armed = self.rt_armed_bits;
+        for rank in rank_start..rank_end {
+            let ki = map[rank] as usize;
+            if ki < KEY_COUNT {
+                self.process_one_key(ki, dma_bank[rank], slot, tick, &mut next_pressed, &mut next_armed);
+            }
+        }
+        self.pressed_bits = next_pressed;
+        self.rt_armed_bits = next_armed;
+    }
+
+    /// Complete a hardware-pipelined 7-bank scan (2-key thermal drift, sparse Toggle/DKS/Gamepad/SOCD).
+    #[inline]
+    pub fn finish_pipelined_scan(&mut self) {
+        let tick = self.scan_tick;
+        let prev_logical_bits = self.logical_bits;
+        let next_pressed = self.pressed_bits;
+        let next_armed = self.rt_armed_bits;
+        self.finish_scan_tail(tick, prev_logical_bits, next_pressed, next_armed);
+    }
+
+    #[inline(always)]
+    fn process_one_key(
+        &mut self,
+        i: usize,
+        s: u16,
+        slot: u8,
+        tick: u32,
+        next_pressed: &mut [u32; BITSET_WORDS],
+        next_armed: &mut [u32; BITSET_WORDS],
+    ) {
+        self.raw_adc[i] = s;
+        let (h0, h1, h2) = match slot {
+            0 => {
+                self.hist0[i] = s;
+                (s, self.hist1[i], self.hist2[i])
+            }
+            1 => {
+                self.hist1[i] = s;
+                (self.hist0[i], s, self.hist2[i])
+            }
+            _ => {
+                self.hist2[i] = s;
+                (self.hist0[i], self.hist1[i], s)
+            }
+        };
+        let med = median3(h0, h1, h2) as f32;
+        let filt = self.filt_adc[i];
+        let err = med - filt;
+        let ad = abs_f32(err);
+        let alpha = if ad > 14.0 {
+            0.65
+        } else if ad > 4.0 {
+            0.40
+        } else {
+            0.22
+        };
+        let new_filt = filt + alpha * err;
+        self.filt_adc[i] = new_filt;
+
+        // Zero-VDIV degree-4 Horner FMA linearization (max error 0.00046 mm vs exact rational).
+        let raw_drop = self.zero_track[i] - new_filt;
+        let cur = if raw_drop <= 6.0 {
+            0.0
+        } else {
+            let u = (raw_drop * self.inv_span[i]).clamp(0.0, 1.0);
+            let mm = u * (6.185_797_6 + u * (-3.271_375_1 + u * (1.415_033_2 - 0.329_455_8 * u)));
+            mm.clamp(0.0, 4.0)
+        };
+        self.travel_mm[i] = cur;
+
+        let word = i >> 5;
+        let mask = 1u32 << (i & 31);
+        let was_pressed = (next_pressed[word] & mask) != 0;
+        let mode = self.baked_mode[i];
+        let mut now_pressed = was_pressed;
+
+        if mode == BAKED_MODE_RAPID_CONT || mode == BAKED_MODE_RAPID {
+            let act_mm = self.baked_act_mm[i];
+            let armed = (next_armed[word] & mask) != 0;
+            if !armed {
+                if cur >= act_mm {
+                    next_armed[word] |= mask;
+                    now_pressed = true;
+                    self.rt_anchor[i] = cur;
+                } else {
+                    now_pressed = false;
+                }
+            } else {
+                let disarm_pt = if mode == BAKED_MODE_RAPID_CONT {
+                    0.05
+                } else {
+                    (act_mm - 0.05).max(0.05)
+                };
+                if cur <= disarm_pt {
+                    next_armed[word] &= !mask;
+                    now_pressed = false;
+                    self.rt_anchor[i] = 0.0;
+                } else if was_pressed {
+                    let anc = self.rt_anchor[i];
+                    if cur > anc {
+                        self.rt_anchor[i] = cur;
+                    } else if anc - cur >= self.baked_rt_release_mm[i] {
+                        now_pressed = false;
+                        self.rt_anchor[i] = cur;
+                    }
+                } else {
+                    let anc = self.rt_anchor[i];
+                    if cur < anc {
+                        self.rt_anchor[i] = cur;
+                    } else if cur - anc >= self.baked_rt_press_mm[i] {
+                        now_pressed = true;
+                        self.rt_anchor[i] = cur;
+                    }
+                }
+            }
+        } else if mode == BAKED_MODE_REGULAR {
+            next_armed[word] &= !mask;
+            if was_pressed {
+                if cur < self.baked_rel_mm[i] {
+                    now_pressed = false;
+                }
+            } else if cur >= self.baked_act_mm[i] {
+                now_pressed = true;
+            }
+        } else {
+            // BAKED_MODE_SUPPRESS (handled by sparse Toggle / DKS / Gamepad passes below)
+            now_pressed = false;
+        }
+
+        if now_pressed {
+            next_pressed[word] |= mask;
+            if !was_pressed {
+                self.press_tick[i] = tick;
+            }
+        } else {
+            next_pressed[word] &= !mask;
+        }
+    }
+
     /// Process one full-board Hall-effect ADC scan (called at 8 kHz).
     pub fn process_scan(&mut self, raw_samples: &[u16; KEY_COUNT]) {
         self.scan_tick = self.scan_tick.wrapping_add(1);
@@ -842,119 +1146,30 @@ impl HallEngine {
             }
         }
 
-        // 2. Write new ADC samples into the active ring slice (1 branch total instead of 98!).
         let slot = self.hist_slot;
         self.hist_slot = if slot == 2 { 0 } else { slot + 1 };
-        match slot {
-            0 => self.hist0.copy_from_slice(raw_samples),
-            1 => self.hist1.copy_from_slice(raw_samples),
-            _ => self.hist2.copy_from_slice(raw_samples),
-        }
-        self.raw_adc.copy_from_slice(raw_samples);
 
-        // 3. Hot sequential DSP pass over all 98 keys:
-        //    median-3 -> adaptive EMA -> zero-VDIV FMA linearization -> basic/RT/CRT evaluation.
+        // 2+3. Single-pass zero-memcpy ingest + DSP over all 98 keys.
         let tick = self.scan_tick;
         let prev_logical_bits = self.logical_bits;
         let mut next_pressed = self.pressed_bits;
         let mut next_armed = self.rt_armed_bits;
 
         for i in 0..KEY_COUNT {
-            let med = median3(self.hist0[i], self.hist1[i], self.hist2[i]) as f32;
-            let filt = self.filt_adc[i];
-            let err = med - filt;
-            let ad = abs_f32(err);
-            let alpha = if ad > 14.0 {
-                0.65
-            } else if ad > 4.0 {
-                0.40
-            } else {
-                0.22
-            };
-            let new_filt = filt + alpha * err;
-            self.filt_adc[i] = new_filt;
-
-            // Zero-VDIV degree-4 Horner FMA linearization (max error 0.00046 mm vs exact rational).
-            let raw_drop = self.zero_track[i] - new_filt;
-            let cur = if raw_drop <= 6.0 {
-                0.0
-            } else {
-                let u = (raw_drop * self.inv_span[i]).clamp(0.0, 1.0);
-                // f(u) = u * (6.1857976 + u * (-3.2713751 + u * (1.4150332 - 0.3294558 * u)))
-                let mm = u * (6.185_797_6 + u * (-3.271_375_1 + u * (1.415_033_2 - 0.329_455_8 * u)));
-                mm.clamp(0.0, 4.0)
-            };
-            self.travel_mm[i] = cur;
-
-            let word = i >> 5;
-            let mask = 1u32 << (i & 31);
-            let was_pressed = (next_pressed[word] & mask) != 0;
-            let mode = self.baked_mode[i];
-            let mut now_pressed = was_pressed;
-
-            if mode == BAKED_MODE_RAPID_CONT || mode == BAKED_MODE_RAPID {
-                let act_mm = self.baked_act_mm[i];
-                let armed = (next_armed[word] & mask) != 0;
-                if !armed {
-                    if cur >= act_mm {
-                        next_armed[word] |= mask;
-                        now_pressed = true;
-                        self.rt_anchor[i] = cur;
-                    } else {
-                        now_pressed = false;
-                    }
-                } else {
-                    let disarm_pt = if mode == BAKED_MODE_RAPID_CONT {
-                        0.05
-                    } else {
-                        (act_mm - 0.05).max(0.05)
-                    };
-                    if cur <= disarm_pt {
-                        next_armed[word] &= !mask;
-                        now_pressed = false;
-                        self.rt_anchor[i] = 0.0;
-                    } else if was_pressed {
-                        let anc = self.rt_anchor[i];
-                        if cur > anc {
-                            self.rt_anchor[i] = cur;
-                        } else if anc - cur >= self.baked_rt_release_mm[i] {
-                            now_pressed = false;
-                            self.rt_anchor[i] = cur;
-                        }
-                    } else {
-                        let anc = self.rt_anchor[i];
-                        if cur < anc {
-                            self.rt_anchor[i] = cur;
-                        } else if cur - anc >= self.baked_rt_press_mm[i] {
-                            now_pressed = true;
-                            self.rt_anchor[i] = cur;
-                        }
-                    }
-                }
-            } else if mode == BAKED_MODE_REGULAR {
-                next_armed[word] &= !mask;
-                if was_pressed {
-                    if cur < self.baked_rel_mm[i] {
-                        now_pressed = false;
-                    }
-                } else if cur >= self.baked_act_mm[i] {
-                    now_pressed = true;
-                }
-            } else {
-                // BAKED_MODE_SUPPRESS (handled by sparse Toggle / DKS / Gamepad passes below)
-                now_pressed = false;
-            }
-
-            if now_pressed {
-                next_pressed[word] |= mask;
-                if !was_pressed {
-                    self.press_tick[i] = tick;
-                }
-            } else {
-                next_pressed[word] &= !mask;
-            }
+            self.process_one_key(i, raw_samples[i], slot, tick, &mut next_pressed, &mut next_armed);
         }
 
+        self.finish_scan_tail(tick, prev_logical_bits, next_pressed, next_armed);
+    }
+
+    #[inline(always)]
+    fn finish_scan_tail(
+        &mut self,
+        tick: u32,
+        prev_logical_bits: [u32; BITSET_WORDS],
+        mut next_pressed: [u32; BITSET_WORDS],
+        next_armed: [u32; BITSET_WORDS],
+    ) {
         // 4. Round-robin thermal rest-drift tracking: 2 keys/scan (~163 Hz/key, 49× less 8 kHz work).
         for _ in 0..2 {
             let i = self.drift_cursor;
@@ -1381,5 +1596,33 @@ mod tests {
         let mut buf2 = [0u8; PROFILE_RAW_SIZE];
         decoded.encode_raw(&mut buf2);
         assert_eq!(buf, buf2);
+    }
+
+    #[test]
+    fn pipelined_bank_scan_matches_full_dma_frame() {
+        let mut a = HallEngine::new();
+        let mut b = HallEngine::new();
+        let rest = [DEFAULT_ZERO_ADC; DMA_FRAME_LEN];
+        a.process_dma_frame(&rest);
+        b.process_dma_frame(&rest);
+
+        let mut dma = [DEFAULT_ZERO_ADC; DMA_FRAME_LEN];
+        dma[KEY_TO_DMA[7] as usize] = 2000;
+        dma[KEY_TO_DMA[54] as usize] = 2250;
+        dma[KEY_TO_DMA[97] as usize] = 1950;
+        for _ in 0..10 {
+            a.process_dma_frame(&dma);
+            assert!(b.begin_pipelined_scan());
+            for bank in 0..7usize {
+                let slice: &[u16; 16] = (&dma[bank * 16..(bank + 1) * 16]).try_into().unwrap();
+                b.process_bank_ranks(bank, slice, 0, 8);
+                b.process_bank_ranks(bank, slice, 8, 16);
+            }
+            b.finish_pipelined_scan();
+            assert_eq!(a.logical_bits, b.logical_bits);
+            for k in 0..KEY_COUNT {
+                assert_eq!(a.travel_mm(k).to_bits(), b.travel_mm(k).to_bits());
+            }
+        }
     }
 }
