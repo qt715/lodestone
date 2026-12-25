@@ -7,6 +7,7 @@ export const MatrixValue = { Brightness: 1, Effect: 2, Speed: 3, Color: 4 } as c
 export type MatrixValue = (typeof MatrixValue)[keyof typeof MatrixValue];
 
 // The K2 HE VIA menu ends at Solid Splash. rgb_matrix_kb.inc appends these in order.
+export const LIVE_STREAM_MODE = 22;
 export const PER_KEY_MODE = 23;
 export const MIXED_MODE = 24;
 export const PER_KEY_EFFECTS = ['Solid', 'Breathing', 'Reactive Simple', 'Reactive Multiwide', 'Reactive Splash'] as const;
@@ -157,6 +158,24 @@ export class KeychronRgbApi {
   private cachedMixedInfo?: MixedInfo;
 
   constructor(private readonly transport: Transport) {}
+
+  /**
+   * Stream a full RGB frame (`[r0, g0, b0, ...]`) directly into firmware RAM via `0xAD` (zero flash wear).
+   * Packs 9 LEDs per 32-byte raw HID packet (`flags = 0` awaits ACK on last chunk for pacing).
+   */
+  async streamLiveFrame(rgb: Uint8Array): Promise<void> {
+    const totalLeds = Math.floor(rgb.length / 3);
+    for (let start = 0; start < totalLeds; start += 9) {
+      const count = Math.min(9, totalLeds - start);
+      const packet = new Uint8Array(4 + count * 3);
+      packet[0] = KC.LIVE_RGB_STREAM;
+      packet[1] = start;
+      packet[2] = count;
+      packet[3] = 0;
+      packet.set(rgb.subarray(start * 3, (start + count) * 3), 4);
+      await this.transport.request(packet);
+    }
+  }
 
   private async request(command: number, ...args: number[]) {
     const report = await this.transport.request([KC.KEYCHRON_RGB, command, ...args]);

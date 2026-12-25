@@ -1,0 +1,230 @@
+//! Safe internal flash NVM persistence & read-only stock factory calibration reader.
+//!
+//! Flash layout (256 KiB internal flash, 2 KiB pages):
+//! - `0x0800_0000..0x0800_4FFF`: Vendor IAP bootloader (NEVER touched)
+//! - `0x0800_5000..0x0800_51FF`: App header (`"AT32F405 8KMKB  "`)
+//! - `0x0800_5200..0x0802_67FF`: Rust firmware code & rodata (~133.5 KiB)
+//! - `0x0802_6800..0x0802_7FFF`: Rust NVM settings slot (3 × 2 KiB = 6 KiB, CRC32-verified:
+//!   global config, 4-layer keymap + encoders, all 3 AnalogProfiles, RGB + per-key RGB, cal, curve)
+//! - `0x0802_8000..0x0803_1FFF`: Stock RongYuan settings (NEVER touched)
+//! - `0x0803_2000..0x0803_FFFF`: Stock NJ98-CP V4S factory Hall calibration (read-only fallback!)
+
+use core::ptr::{read_volatile, write_volatile};
+
+use nj98_core::board::{ENCODERS, KEY_COUNT, LAYERS, LED_COUNT, MATRIX_CELLS, PROFILE_COUNT};
+use nj98_core::hall::{AnalogProfile, KeyCalibration, CURVE_POINTS, PROFILE_RAW_SIZE};
+use nj98_core::protocol::KeyboardCore;
+use nj98_core::rgb::Hsv;
+
+use crate::at32f405::{rd, wr, FLASH_BASE};
+
+/// Read-only stock factory calibration base in NJ98-CP V4S flash (2 KiB pages: rest @ 0x0803_2000, bot @ 0x0803_2800).
+const STOCK_CAL_REST_ADDR: usize = 0x0803_2000;
+const STOCK_CAL_BOT_ADDR: usize = 0x0803_2800;
+
+/// Dedicated 6 KiB (3 × 2 KiB pages) Rust NVM region at the end of the app slot.
+/// Because `nj98-rust.bin` is ~93 KiB (`0x0800_5000..0x0801_BC00`), normal `dfu-util` flashes
+/// leave `0x0802_6800..0x0802_7FFF` intact so settings survive firmware updates too.
+const RUST_NVM_ADDR: usize = 0x0802_6800;
+const RUST_NVM_PAGE_SIZE: usize = 2048;
+const RUST_NVM_PAGES: usize = 3;
+const RUST_NVM_MAGIC: u32 = 0x4E4A_3938; // "NJ98"
+const RUST_NVM_VERSION: u16 = 2;
+
+#[repr(C)]
+struct NvmHeader {
+    magic: u32,
+    version: u16,
+    active_profile: u8,
+    report_rate_divisor: u8,
+    debounce_mode: u8,
+    debounce_ms: u8,
+    nkro_enabled: u8,
+    default_layer: u8,
+    rgb_enabled: u8,
+    rgb_effect: u8,
+    rgb_brightness: u8,
+    rgb_speed: u8,
+    rgb_h: u8,
+    rgb_s: u8,
+    rgb_v: u8,
+    rgb_per_key_type: u8,
+    gc_mode: u8,
+    _pad: [u8; 3],
+    cal_zero: [u16; KEY_COUNT],
+    cal_full: [u16; KEY_COUNT],
+    curve_x: [u8; CURVE_POINTS],
+    curve_y: [u8; CURVE_POINTS],
+    per_key_h: [u8; LED_COUNT],
+    per_key_s: [u8; LED_COUNT],
+    per_key_v: [u8; LED_COUNT],
+    layers: [[u16; MATRIX_CELLS]; LAYERS],
+    encoders: [[(u16, u16); ENCODERS]; LAYERS],
+    profiles_raw: [[u8; PROFILE_RAW_SIZE]; PROFILE_COUNT],
+    crc32: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<NvmHeader>() <= RUST_NVM_PAGES * RUST_NVM_PAGE_SIZE);
+
+/// Static staging buffer so `save_nvm()` never puts 4.5 KiB on the stack.
+static mut NVM_STAGE: [u32; (core::mem::size_of::<NvmHeader>() + 3) / 4] =
+    [0; (core::mem::size_of::<NvmHeader>() + 3) / 4];
+
+/// Load stock factory calibration (read-only) and overlay Rust NVM settings if present and CRC-valid.
+pub fn load_on_boot(core: &mut KeyboardCore) {
+    // 1. Read-only fallback from stock factory calibration at 0x0803_2000 / 0x0803_2800.
+    let mut rest = [0u16; 128];
+    let mut bot = [0u16; 128];
+    unsafe {
+        for i in 0..128 {
+            rest[i] = read_volatile((STOCK_CAL_REST_ADDR + i * 2) as *const u16);
+            bot[i] = read_volatile((STOCK_CAL_BOT_ADDR + i * 2) as *const u16);
+        }
+    }
+    core.hall.load_stock_calibration(&rest, &bot);
+
+    // 2. Validate Rust NVM header & CRC32 in flash at 0x0802_6800.
+    let flash_hdr = unsafe { &*(RUST_NVM_ADDR as *const NvmHeader) };
+    if unsafe { read_volatile(&flash_hdr.magic) } != RUST_NVM_MAGIC
+        || unsafe { read_volatile(&flash_hdr.version) } != RUST_NVM_VERSION
+    {
+        return;
+    }
+    let payload_len = core::mem::size_of::<NvmHeader>() - 4;
+    let raw = unsafe { core::slice::from_raw_parts(RUST_NVM_ADDR as *const u8, payload_len) };
+    if crc32(raw) != unsafe { read_volatile(&flash_hdr.crc32) } {
+        return;
+    }
+
+    core.hall.active_profile = flash_hdr.active_profile.min((PROFILE_COUNT - 1) as u8);
+    core.report_rate_divisor = flash_hdr.report_rate_divisor.min(6);
+    core.debounce_mode = flash_hdr.debounce_mode.min(6);
+    core.debounce_ms = flash_hdr.debounce_ms;
+    core.keymap.nkro_enabled = flash_hdr.nkro_enabled != 0;
+    core.keymap.default_layer = flash_hdr.default_layer.min((LAYERS - 1) as u8);
+    core.rgb.enabled = flash_hdr.rgb_enabled != 0;
+    core.rgb.effect = flash_hdr.rgb_effect;
+    core.rgb.brightness = flash_hdr.rgb_brightness;
+    core.rgb.speed = flash_hdr.rgb_speed;
+    core.rgb.color = Hsv { h: flash_hdr.rgb_h, s: flash_hdr.rgb_s, v: flash_hdr.rgb_v };
+    core.rgb.per_key_type = flash_hdr.rgb_per_key_type.min(4);
+    core.hall.gc_mode = flash_hdr.gc_mode;
+
+    for i in 0..KEY_COUNT {
+        if flash_hdr.cal_zero[i] > flash_hdr.cal_full[i] + 150 {
+            core.hall.cal[i] = KeyCalibration {
+                zero_adc: flash_hdr.cal_zero[i],
+                full_adc: flash_hdr.cal_full[i],
+            };
+        }
+    }
+    for i in 0..CURVE_POINTS {
+        core.hall.curve[i].x = flash_hdr.curve_x[i];
+        core.hall.curve[i].y = flash_hdr.curve_y[i];
+    }
+    for i in 0..LED_COUNT {
+        core.rgb.per_key_colors[i] = Hsv {
+            h: flash_hdr.per_key_h[i],
+            s: flash_hdr.per_key_s[i],
+            v: flash_hdr.per_key_v[i],
+        };
+    }
+    core.keymap.layers = flash_hdr.layers;
+    core.keymap.encoders = flash_hdr.encoders;
+    for p in 0..PROFILE_COUNT {
+        if let Some(decoded) = AnalogProfile::decode_raw(&flash_hdr.profiles_raw[p]) {
+            core.hall.profiles[p] = decoded;
+        }
+    }
+    core.hall.mark_dirty();
+}
+
+/// Persist full keymap, all 3 Hall profiles, RGB, calibration, and curve to 0x0802_6800..0x0802_7FFF.
+pub fn save_nvm(core: &KeyboardCore) {
+    unsafe {
+        let stage_ptr = core::ptr::addr_of_mut!(NVM_STAGE) as *mut NvmHeader;
+        let hdr = &mut *stage_ptr;
+        hdr.magic = RUST_NVM_MAGIC;
+        hdr.version = RUST_NVM_VERSION;
+        hdr.active_profile = core.hall.active_profile;
+        hdr.report_rate_divisor = core.report_rate_divisor;
+        hdr.debounce_mode = core.debounce_mode;
+        hdr.debounce_ms = core.debounce_ms;
+        hdr.nkro_enabled = core.keymap.nkro_enabled as u8;
+        hdr.default_layer = core.keymap.default_layer;
+        hdr.rgb_enabled = core.rgb.enabled as u8;
+        hdr.rgb_effect = core.rgb.effect;
+        hdr.rgb_brightness = core.rgb.brightness;
+        hdr.rgb_speed = core.rgb.speed;
+        hdr.rgb_h = core.rgb.color.h;
+        hdr.rgb_s = core.rgb.color.s;
+        hdr.rgb_v = core.rgb.color.v;
+        hdr.rgb_per_key_type = core.rgb.per_key_type;
+        hdr.gc_mode = core.hall.gc_mode;
+        hdr._pad = [0; 3];
+        for i in 0..KEY_COUNT {
+            hdr.cal_zero[i] = core.hall.cal[i].zero_adc;
+            hdr.cal_full[i] = core.hall.cal[i].full_adc;
+        }
+        for i in 0..CURVE_POINTS {
+            hdr.curve_x[i] = core.hall.curve[i].x;
+            hdr.curve_y[i] = core.hall.curve[i].y;
+        }
+        for i in 0..LED_COUNT {
+            hdr.per_key_h[i] = core.rgb.per_key_colors[i].h;
+            hdr.per_key_s[i] = core.rgb.per_key_colors[i].s;
+            hdr.per_key_v[i] = core.rgb.per_key_colors[i].v;
+        }
+        hdr.layers = core.keymap.layers;
+        hdr.encoders = core.keymap.encoders;
+        for p in 0..PROFILE_COUNT {
+            core.hall.profiles[p].encode_raw(&mut hdr.profiles_raw[p]);
+        }
+
+        let payload_len = core::mem::size_of::<NvmHeader>() - 4;
+        let raw = core::slice::from_raw_parts(stage_ptr as *const u8, payload_len);
+        hdr.crc32 = crc32(raw);
+
+        let src_words = &*core::ptr::addr_of!(NVM_STAGE);
+
+        // Unlock AT32F405 Flash Bank 1 (FLASH_UNLOCK = 0x04)
+        wr(FLASH_BASE + 0x04, 0x4567_0123);
+        wr(FLASH_BASE + 0x04, 0xCDEF_89AB);
+
+        // Erase all 3 × 2 KiB pages (0x0802_6800, 0x0802_7000, 0x0802_7800)
+        for page in 0..RUST_NVM_PAGES {
+            wait_flash_ready();
+            let addr = (RUST_NVM_ADDR + page * RUST_NVM_PAGE_SIZE) as u32;
+            wr(FLASH_BASE + 0x10, 1 << 1); // CTRL.SECERS
+            wr(FLASH_BASE + 0x14, addr);
+            wr(FLASH_BASE + 0x10, (1 << 1) | (1 << 6)); // SECERS | ERSTR
+            wait_flash_ready();
+            wr(FLASH_BASE + 0x10, 0);
+        }
+
+        // Program 32-bit words (CTRL.FPRGM = bit 0)
+        wr(FLASH_BASE + 0x10, 1 << 0);
+        for (i, &w) in src_words.iter().enumerate() {
+            write_volatile((RUST_NVM_ADDR + i * 4) as *mut u32, w);
+            wait_flash_ready();
+        }
+        // Lock flash (CTRL.OPLK = bit 7)
+        wr(FLASH_BASE + 0x10, 1 << 7);
+    }
+}
+
+#[inline]
+unsafe fn wait_flash_ready() {
+    while unsafe { (rd(FLASH_BASE + 0x0C) & 1) != 0 } {}
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}

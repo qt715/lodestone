@@ -1,0 +1,8 @@
+[package]
+name = "nj98-core"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Data-oriented no_std Hall-effect DSP, QMK/VIA keymap, Wooting RGB shader engine, and HID protocol for Keydous NJ98-CP V4S"
+
+[dependencies]

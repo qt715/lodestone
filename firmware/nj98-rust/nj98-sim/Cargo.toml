@@ -1,0 +1,9 @@
+[package]
+name = "nj98-sim"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Host simulator, Linux /dev/uhid virtual HID keyboard for live Lodestone testing, waveform replay verifier, and DOD micro-benchmark for nj98-core"
+
+[dependencies]
+nj98-core = { path = "../nj98-core" }

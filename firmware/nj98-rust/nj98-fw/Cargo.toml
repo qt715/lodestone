@@ -1,0 +1,11 @@
+[package]
+name = "nj98-fw"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Clean-room bare-metal AT32F405 Rust firmware for Keydous NJ98-CP V4S (8 kHz USB HS, Hall-effect RT/DKS/SOCD/Rappy Snappy, 125 Hz FPU Wooting RGB)"
+
+[dependencies]
+nj98-core = { path = "../nj98-core" }
+cortex-m = "0.7"
+cortex-m-rt = { version = "0.7", features = ["device"] }

@@ -14,6 +14,8 @@ export const KC = {
   ANALOG_MATRIX: 0xa9,
   /** Lodestone firmware patches only (firmware/keychron), gated by AMC_EXT_BOOTLOADER_JUMP. */
   BOOTLOADER_JUMP: 0xac,
+  /** NJ98-CP V4S Rust firmware: zero-flash-wear RAM RGB frame stream (9 LEDs/packet). */
+  LIVE_RGB_STREAM: 0xad,
 } as const;
 
 export const FEATURE = {

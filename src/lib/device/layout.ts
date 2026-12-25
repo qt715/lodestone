@@ -1,4 +1,5 @@
 import keychron from './definitions/keychron';
+import nj98Rust from './definitions/keydous_nj98cp_v4s_rust.json';
 import type { Category } from '../keycodes';
 
 /** One physical key, positioned in key units (1u = one standard keycap). */
@@ -236,7 +237,9 @@ export function loadDefinition(def: ViaDefinition, source: KeyboardDefinition['s
 }
 
 /** Definitions shipped with the app. */
-export const BUNDLED_DEFINITIONS: KeyboardDefinition[] = keychron.map((d) => loadDefinition(d as unknown as ViaDefinition, 'bundled'));
+export const BUNDLED_DEFINITIONS: KeyboardDefinition[] = [...keychron, nj98Rust].map((d) =>
+  loadDefinition(d as unknown as ViaDefinition, 'bundled'),
+);
 
 /** Imported definitions win over bundled ones, so a user can fix or replace a shipped layout. */
 export function findDefinition(
