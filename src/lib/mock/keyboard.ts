@@ -5,7 +5,7 @@ import type { KeyboardDefinition } from '../device/layout';
  * Handles one command and returns the reply. Firmware replies are the request buffer edited in place,
  * so handlers receive a 32-byte copy of the request and may mutate and return it.
  */
-export type MockHandler = (report: Uint8Array) => Uint8Array;
+export type MockHandler = (report: Uint8Array) => Uint8Array | void;
 
 /**
  * In-browser stand-in for the K2 HE firmware: same commands, same reply bytes, state in memory.
@@ -35,14 +35,14 @@ export class MockKeyboard extends QueuedTransport {
 
   protected async write(report: Uint8Array): Promise<void> {
     const handler = this.handlers.get(report[0]);
-    let reply: Uint8Array;
+    let reply: Uint8Array | void;
     if (handler) {
       reply = handler(report.slice());
     } else {
       reply = report.slice();
       reply[0] = ID_UNHANDLED;
     }
-    setTimeout(() => this.deliver(reply), 1);
+    if (reply) setTimeout(() => this.deliver(reply), 1);
   }
 
   protected async shutdown(): Promise<void> {}

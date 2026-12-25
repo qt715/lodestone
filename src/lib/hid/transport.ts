@@ -19,6 +19,11 @@ export interface Transport {
    * Requests are serialized: the firmware answers one command at a time on a shared endpoint.
    */
   request(payload: ArrayLike<number>, options?: RequestOptions): Promise<Uint8Array>;
+  /**
+   * Send one 32-byte report in the same serialized queue without waiting for a reply
+   * (used by `0xAD` live RGB streaming chunks with `no_reply` set).
+   */
+  send?(payload: ArrayLike<number>): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -60,13 +65,24 @@ export abstract class QueuedTransport implements Transport {
 
   request(payload: ArrayLike<number>, options: RequestOptions = {}): Promise<Uint8Array> {
     const request = toReport(payload);
-    const run = () => this.send(request, options);
+    const run = () => this.sendRequest(request, options);
     const result = this.queue.then(run, run);
     this.queue = result.catch(() => undefined);
     return result;
   }
 
-  private send(request: Uint8Array, { match = defaultMatch, timeoutMs = 1000 }: RequestOptions): Promise<Uint8Array> {
+  send(payload: ArrayLike<number>): Promise<void> {
+    const report = toReport(payload);
+    const run = () => {
+      if (this.closed) return Promise.reject(new HidError('device is disconnected'));
+      return this.write(report);
+    };
+    const result = this.queue.then(run, run);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  private sendRequest(request: Uint8Array, { match = defaultMatch, timeoutMs = 1000 }: RequestOptions): Promise<Uint8Array> {
     if (this.closed) return Promise.reject(new HidError('device is disconnected'));
     const { promise, resolve, reject } = Promise.withResolvers<Uint8Array>();
     const timer = setTimeout(() => {

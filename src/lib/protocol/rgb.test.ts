@@ -175,4 +175,28 @@ describe('Keychron 0xA8 lighting', () => {
     expect([...demo.sent.at(-1)!.subarray(0, 6)]).toEqual([0xa8, 4, 2, 200, 180, 128]);
     expect(await api.indicators()).toEqual({ supported: 2, disabled: 2, color: [200, 180, 128] });
   });
+
+  test('streamLiveFrame sets no_reply on intermediate chunks and awaits one ACK on the last chunk', async () => {
+    const demo = new RgbDemo();
+    const api = new KeychronRgbApi(demo);
+    let repliesSent = 0;
+    const frame = new Uint8Array(20 * 3);
+    for (let i = 0; i < frame.length; i++) frame[i] = i & 0xff;
+    demo.on(0xad, (pkt) => {
+      if ((pkt[3] & 1) !== 0) return;
+      repliesSent += 1;
+      const rep = new Uint8Array(32);
+      rep[0] = 0xad;
+      rep[1] = 0;
+      return rep;
+    });
+    await api.streamLiveFrame(frame);
+    expect(repliesSent).toBe(1);
+    expect(demo.sent.map((r) => [...r.subarray(0, 4)])).toEqual([
+      [0xad, 0, 9, 1],
+      [0xad, 9, 9, 1],
+      [0xad, 18, 2, 0],
+    ]);
+    expect([...demo.sent[2].subarray(4, 10)]).toEqual([...frame.subarray(18 * 3, 20 * 3)]);
+  });
 });

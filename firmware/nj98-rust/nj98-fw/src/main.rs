@@ -81,9 +81,12 @@ fn main() -> ! {
 
     // 3. Deterministic 8 kHz scan loop (125 µs = 27,000 cycles @ 216 MHz) + 125 Hz RGB (every 64th scan).
     const SCAN_CYCLES: u32 = SYSCLK_HZ / 8_000; // 27,000 cycles = 125 µs
+    const NVM_DEBOUNCE_MS: u32 = 250;
     let mut next_scan_cyc = cycles();
     let mut scan_counter = 0u32;
     let mut uptime_ms = 0u32;
+    let mut nvm_dirty = false;
+    let mut nvm_dirty_since_ms = 0u32;
 
     let mut dma_frame = [0u16; DMA_FRAME_LEN];
     let mut travel_norm = [0.0f32; KEY_COUNT];
@@ -98,9 +101,13 @@ fn main() -> ! {
                 let _ = usb.send_raw_hid_in(&hid_reply);
             }
             if fx.save_nvm {
-                storage::save_nvm(&core);
+                nvm_dirty = true;
+                nvm_dirty_since_ms = uptime_ms;
             }
             if fx.enter_bootloader {
+                if nvm_dirty {
+                    storage::save_nvm(&core);
+                }
                 // Give host 10 ms to read our ACK before dropping off USB into ROM DFU.
                 let t0 = cycles();
                 while cycles().wrapping_sub(t0) < SYSCLK_HZ / 100 {
@@ -110,10 +117,24 @@ fn main() -> ! {
             }
         }
 
-        if cycles().wrapping_sub(next_scan_cyc) < SCAN_CYCLES {
+        // Flush dirty NVM once edits settle for 250 ms so multi-chunk keymap/macro uploads
+        // erase and program flash once instead of thrashing mid-transfer.
+        if nvm_dirty && uptime_ms.wrapping_sub(nvm_dirty_since_ms) >= NVM_DEBOUNCE_MS {
+            storage::save_nvm(&core);
+            nvm_dirty = false;
+            next_scan_cyc = cycles();
+        }
+
+        let now = cycles();
+        let elapsed = now.wrapping_sub(next_scan_cyc);
+        if elapsed < SCAN_CYCLES {
             continue;
         }
-        next_scan_cyc = next_scan_cyc.wrapping_add(SCAN_CYCLES);
+        next_scan_cyc = if elapsed > SCAN_CYCLES * 2 {
+            now
+        } else {
+            next_scan_cyc.wrapping_add(SCAN_CYCLES)
+        };
         scan_counter = scan_counter.wrapping_add(1);
         if (scan_counter & 7) == 0 {
             uptime_ms = uptime_ms.wrapping_add(1); // 8 scans = 1.000 ms
@@ -136,22 +157,73 @@ fn main() -> ! {
         let (acts, n_acts) = core.keymap.drain_actions();
         for a in acts[..n_acts].iter().flatten() {
             match *a {
-                KeyAction::RgbToggle => core.rgb.enabled = !core.rgb.enabled,
-                KeyAction::RgbNextMode => core.rgb.next_effect(),
-                KeyAction::RgbPrevMode => core.rgb.prev_effect(),
-                KeyAction::RgbHueInc => core.rgb.color.h = core.rgb.color.h.wrapping_add(12),
-                KeyAction::RgbHueDec => core.rgb.color.h = core.rgb.color.h.wrapping_sub(12),
-                KeyAction::RgbSatInc => core.rgb.color.s = core.rgb.color.s.saturating_add(16),
-                KeyAction::RgbSatDec => core.rgb.color.s = core.rgb.color.s.saturating_sub(16),
-                KeyAction::RgbValInc => core.rgb.brightness = core.rgb.brightness.saturating_add(16),
-                KeyAction::RgbValDec => core.rgb.brightness = core.rgb.brightness.saturating_sub(16),
-                KeyAction::RgbSpdInc => core.rgb.speed = core.rgb.speed.saturating_add(16),
-                KeyAction::RgbSpdDec => core.rgb.speed = core.rgb.speed.saturating_sub(16),
+                KeyAction::RgbToggle => {
+                    core.rgb.enabled = !core.rgb.enabled;
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbNextMode => {
+                    core.rgb.next_effect();
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbPrevMode => {
+                    core.rgb.prev_effect();
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbHueInc => {
+                    core.rgb.color.h = core.rgb.color.h.wrapping_add(12);
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbHueDec => {
+                    core.rgb.color.h = core.rgb.color.h.wrapping_sub(12);
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbSatInc => {
+                    core.rgb.color.s = core.rgb.color.s.saturating_add(16);
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbSatDec => {
+                    core.rgb.color.s = core.rgb.color.s.saturating_sub(16);
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbValInc => {
+                    core.rgb.brightness = core.rgb.brightness.saturating_add(16);
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbValDec => {
+                    core.rgb.brightness = core.rgb.brightness.saturating_sub(16);
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbSpdInc => {
+                    core.rgb.speed = core.rgb.speed.saturating_add(16);
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
+                KeyAction::RgbSpdDec => {
+                    core.rgb.speed = core.rgb.speed.saturating_sub(16);
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
+                }
                 KeyAction::SelectProfile(p) => {
                     core.hall.active_profile = p;
                     core.hall.mark_dirty();
+                    nvm_dirty = true;
+                    nvm_dirty_since_ms = uptime_ms;
                 }
-                KeyAction::EnterBootloader => at32f405::enter_rom_dfu(),
+                KeyAction::EnterBootloader => {
+                    if nvm_dirty {
+                        storage::save_nvm(&core);
+                    }
+                    at32f405::enter_rom_dfu();
+                }
             }
         }
 

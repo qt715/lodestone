@@ -630,6 +630,11 @@ def main() -> int:
         "0x55 ACK). Board is rebooting into new firmware."
     )
     print(
+        "Note: vendor IAP erases all 70 app pages (0x08005000..0x08027FFF) on entry, which clears "
+        "Rust NVM (0x08026800..0x08027FFF); use flash-rust.sh (dfu-util) for NVM-preserving updates, "
+        "or re-run restore-from-stock.py after an IAP flash."
+    )
+    print(
         "Tip: hold the rotary knob button while plugging in USB-C to jump straight to mask ROM DFU "
         "(2e3c:df11) anytime without opening the case."
     )

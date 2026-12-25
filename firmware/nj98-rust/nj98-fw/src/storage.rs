@@ -5,16 +5,19 @@
 //! - `0x0800_5000..0x0800_51FF`: App header (`"AT32F405 8KMKB  "`)
 //! - `0x0800_5200..0x0802_67FF`: Rust firmware code & rodata (~133.5 KiB)
 //! - `0x0802_6800..0x0802_7FFF`: Rust NVM settings slot (3 × 2 KiB = 6 KiB, CRC32-verified:
-//!   global config, 4-layer keymap + encoders, all 3 AnalogProfiles, RGB + per-key RGB, cal, curve)
+//!   global config, 4-layer keymap + encoders + 1 KiB macros + layout_options, all 3 AnalogProfiles,
+//!   RGB + per-key/mixed/indicator config, cal, curve)
 //! - `0x0802_8000..0x0803_1FFF`: Stock RongYuan settings (NEVER touched)
 //! - `0x0803_2000..0x0803_FFFF`: Stock NJ98-CP V4S factory Hall calibration (read-only fallback!)
 
 use core::ptr::{read_volatile, write_volatile};
 
-use nj98_core::board::{ENCODERS, KEY_COUNT, LAYERS, LED_COUNT, MATRIX_CELLS, PROFILE_COUNT};
+use nj98_core::board::{
+    ENCODERS, KEY_COUNT, LAYERS, LED_COUNT, MACRO_BYTES, MATRIX_CELLS, PROFILE_COUNT,
+};
 use nj98_core::hall::{AnalogProfile, KeyCalibration, CURVE_POINTS, PROFILE_RAW_SIZE};
 use nj98_core::protocol::KeyboardCore;
-use nj98_core::rgb::Hsv;
+use nj98_core::rgb::{Hsv, MixedSlot, MIXED_REGIONS, MIXED_SLOTS_PER_REGION};
 
 use crate::at32f405::{rd, wr, FLASH_BASE};
 
@@ -23,13 +26,24 @@ const STOCK_CAL_REST_ADDR: usize = 0x0803_2000;
 const STOCK_CAL_BOT_ADDR: usize = 0x0803_2800;
 
 /// Dedicated 6 KiB (3 × 2 KiB pages) Rust NVM region at the end of the app slot.
-/// Because `nj98-rust.bin` is ~93 KiB (`0x0800_5000..0x0801_BC00`), normal `dfu-util` flashes
-/// leave `0x0802_6800..0x0802_7FFF` intact so settings survive firmware updates too.
+/// Because `nj98-rust.bin` is ~93 KiB (`0x0800_5000..0x0801_BC00`), `dfu-util` flashes (`flash-rust.sh`)
+/// leave `0x0802_6800..0x0802_7FFF` intact so settings survive DFU firmware updates. Note that the
+/// vendor IAP bootloader (`iap-flash.py`) erases all 70 app pages (`0x0800_5000..0x0802_7FFF`) on entry.
 const RUST_NVM_ADDR: usize = 0x0802_6800;
 const RUST_NVM_PAGE_SIZE: usize = 2048;
 const RUST_NVM_PAGES: usize = 3;
 const RUST_NVM_MAGIC: u32 = 0x4E4A_3938; // "NJ98"
-const RUST_NVM_VERSION: u16 = 2;
+const RUST_NVM_VERSION: u16 = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MixedSlotNvm {
+    effect: u8,
+    hue: u8,
+    sat: u8,
+    speed: u8,
+    duration_ms: u32,
+}
 
 #[repr(C)]
 struct NvmHeader {
@@ -49,8 +63,13 @@ struct NvmHeader {
     rgb_s: u8,
     rgb_v: u8,
     rgb_per_key_type: u8,
+    rgb_indicators_disabled: u8,
+    rgb_indicator_h: u8,
+    rgb_indicator_s: u8,
+    rgb_indicator_v: u8,
     gc_mode: u8,
     _pad: [u8; 3],
+    layout_options: u32,
     cal_zero: [u16; KEY_COUNT],
     cal_full: [u16; KEY_COUNT],
     curve_x: [u8; CURVE_POINTS],
@@ -58,8 +77,11 @@ struct NvmHeader {
     per_key_h: [u8; LED_COUNT],
     per_key_s: [u8; LED_COUNT],
     per_key_v: [u8; LED_COUNT],
+    rgb_regions: [u8; LED_COUNT],
+    rgb_mixed: [[MixedSlotNvm; MIXED_SLOTS_PER_REGION]; MIXED_REGIONS],
     layers: [[u16; MATRIX_CELLS]; LAYERS],
     encoders: [[(u16, u16); ENCODERS]; LAYERS],
+    macros: [u8; MACRO_BYTES],
     profiles_raw: [[u8; PROFILE_RAW_SIZE]; PROFILE_COUNT],
     crc32: u32,
 }
@@ -108,7 +130,14 @@ pub fn load_on_boot(core: &mut KeyboardCore) {
     core.rgb.speed = flash_hdr.rgb_speed;
     core.rgb.color = Hsv { h: flash_hdr.rgb_h, s: flash_hdr.rgb_s, v: flash_hdr.rgb_v };
     core.rgb.per_key_type = flash_hdr.rgb_per_key_type.min(4);
+    core.rgb.indicators_disabled = flash_hdr.rgb_indicators_disabled;
+    core.rgb.indicator_color = Hsv {
+        h: flash_hdr.rgb_indicator_h,
+        s: flash_hdr.rgb_indicator_s,
+        v: flash_hdr.rgb_indicator_v,
+    };
     core.hall.gc_mode = flash_hdr.gc_mode;
+    core.keymap.layout_options = flash_hdr.layout_options;
 
     for i in 0..KEY_COUNT {
         if flash_hdr.cal_zero[i] > flash_hdr.cal_full[i] + 150 {
@@ -128,9 +157,23 @@ pub fn load_on_boot(core: &mut KeyboardCore) {
             s: flash_hdr.per_key_s[i],
             v: flash_hdr.per_key_v[i],
         };
+        core.rgb.regions[i] = flash_hdr.rgb_regions[i].min((MIXED_REGIONS - 1) as u8);
+    }
+    for r in 0..MIXED_REGIONS {
+        for s in 0..MIXED_SLOTS_PER_REGION {
+            let slot = flash_hdr.rgb_mixed[r][s];
+            core.rgb.mixed[r][s] = MixedSlot {
+                effect: slot.effect,
+                hue: slot.hue,
+                sat: slot.sat,
+                speed: slot.speed,
+                duration_ms: slot.duration_ms,
+            };
+        }
     }
     core.keymap.layers = flash_hdr.layers;
     core.keymap.encoders = flash_hdr.encoders;
+    core.keymap.macros = flash_hdr.macros;
     for p in 0..PROFILE_COUNT {
         if let Some(decoded) = AnalogProfile::decode_raw(&flash_hdr.profiles_raw[p]) {
             core.hall.profiles[p] = decoded;
@@ -139,7 +182,7 @@ pub fn load_on_boot(core: &mut KeyboardCore) {
     core.hall.mark_dirty();
 }
 
-/// Persist full keymap, all 3 Hall profiles, RGB, calibration, and curve to 0x0802_6800..0x0802_7FFF.
+/// Persist full keymap, macros, all 3 Hall profiles, RGB, calibration, and curve to 0x0802_6800..0x0802_7FFF.
 pub fn save_nvm(core: &KeyboardCore) {
     unsafe {
         let stage_ptr = core::ptr::addr_of_mut!(NVM_STAGE) as *mut NvmHeader;
@@ -160,8 +203,13 @@ pub fn save_nvm(core: &KeyboardCore) {
         hdr.rgb_s = core.rgb.color.s;
         hdr.rgb_v = core.rgb.color.v;
         hdr.rgb_per_key_type = core.rgb.per_key_type;
+        hdr.rgb_indicators_disabled = core.rgb.indicators_disabled;
+        hdr.rgb_indicator_h = core.rgb.indicator_color.h;
+        hdr.rgb_indicator_s = core.rgb.indicator_color.s;
+        hdr.rgb_indicator_v = core.rgb.indicator_color.v;
         hdr.gc_mode = core.hall.gc_mode;
         hdr._pad = [0; 3];
+        hdr.layout_options = core.keymap.layout_options;
         for i in 0..KEY_COUNT {
             hdr.cal_zero[i] = core.hall.cal[i].zero_adc;
             hdr.cal_full[i] = core.hall.cal[i].full_adc;
@@ -174,9 +222,23 @@ pub fn save_nvm(core: &KeyboardCore) {
             hdr.per_key_h[i] = core.rgb.per_key_colors[i].h;
             hdr.per_key_s[i] = core.rgb.per_key_colors[i].s;
             hdr.per_key_v[i] = core.rgb.per_key_colors[i].v;
+            hdr.rgb_regions[i] = core.rgb.regions[i];
+        }
+        for r in 0..MIXED_REGIONS {
+            for s in 0..MIXED_SLOTS_PER_REGION {
+                let slot = core.rgb.mixed[r][s];
+                hdr.rgb_mixed[r][s] = MixedSlotNvm {
+                    effect: slot.effect,
+                    hue: slot.hue,
+                    sat: slot.sat,
+                    speed: slot.speed,
+                    duration_ms: slot.duration_ms,
+                };
+            }
         }
         hdr.layers = core.keymap.layers;
         hdr.encoders = core.keymap.encoders;
+        hdr.macros = core.keymap.macros;
         for p in 0..PROFILE_COUNT {
             core.hall.profiles[p].encode_raw(&mut hdr.profiles_raw[p]);
         }

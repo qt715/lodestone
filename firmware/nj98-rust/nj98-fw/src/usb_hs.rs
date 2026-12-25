@@ -140,6 +140,7 @@ pub struct UsbHsDevice {
     setup_pending: bool,
     pending_raw_out: Option<[u8; REPORT_SIZE]>,
     pending_ep0_out_leds: bool,
+    last_nkro: bool,
     last_kbd: HidKeyboardState,
     last_gp: GamepadReport,
 }
@@ -154,6 +155,7 @@ impl UsbHsDevice {
             setup_pending: false,
             pending_raw_out: None,
             pending_ep0_out_leds: false,
+            last_nkro: true,
             last_kbd: HidKeyboardState { mods: 0, nkro: [0; NKRO_BYTES], boot_keys: [0; 6], consumer: 0 },
             last_gp: GamepadReport { axes: [0; 6], buttons: 0 },
         }
@@ -305,7 +307,17 @@ impl UsbHsDevice {
                             self.pending_raw_out = Some(buf);
                         } else if ep == 0 && self.pending_ep0_out_leds && bcnt >= 1 {
                             let w0 = rd(ep_fifo(0));
-                            self.host_leds = (w0 & 0xFF) as u8;
+                            let mut rem = bcnt.saturating_sub(4);
+                            while rem > 0 {
+                                let _ = rd(ep_fifo(0));
+                                rem = rem.saturating_sub(4);
+                            }
+                            // Report Protocol carries [Report ID 0x01, leds] (2 B); Boot Protocol carries [leds] (1 B).
+                            self.host_leds = if !self.boot_protocol && bcnt >= 2 {
+                                ((w0 >> 8) & 0xFF) as u8
+                            } else {
+                                (w0 & 0xFF) as u8
+                            };
                             self.pending_ep0_out_leds = false;
                             self.ep0_write(&[]); // status ZLP
                         } else {
@@ -370,8 +382,9 @@ impl UsbHsDevice {
         if state.mods != self.last_kbd.mods
             || state.nkro != self.last_kbd.nkro
             || state.boot_keys != self.last_kbd.boot_keys
+            || nkro != self.last_nkro
         {
-            if self.boot_protocol || !nkro {
+            if self.boot_protocol {
                 let mut pkt = [0u8; 8];
                 pkt[0] = state.mods;
                 pkt[2..8].copy_from_slice(&state.boot_keys);
@@ -379,16 +392,31 @@ impl UsbHsDevice {
                     self.last_kbd.mods = state.mods;
                     self.last_kbd.nkro = state.nkro;
                     self.last_kbd.boot_keys = state.boot_keys;
+                    self.last_nkro = nkro;
                 }
             } else {
+                // Report Protocol always uses numbered Report ID 1 (KBD_RDESC has no unnumbered reports).
+                // When NKRO is disabled, cap active keys to boot_keys (6KRO) within Report ID 1's bitmap.
                 let mut pkt = [0u8; 17];
-                pkt[0] = 1; // Report ID 1 (NKRO)
+                pkt[0] = 1;
                 pkt[1] = state.mods;
-                pkt[2..17].copy_from_slice(&state.nkro);
+                if nkro {
+                    pkt[2..17].copy_from_slice(&state.nkro);
+                } else {
+                    for &usage in &state.boot_keys {
+                        if usage != 0 {
+                            let idx = (usage >> 3) as usize;
+                            if idx < NKRO_BYTES {
+                                pkt[2 + idx] |= 1u8 << (usage & 7);
+                            }
+                        }
+                    }
+                }
                 if self.ep_in_write(1, &pkt) {
                     self.last_kbd.mods = state.mods;
                     self.last_kbd.nkro = state.nkro;
                     self.last_kbd.boot_keys = state.boot_keys;
+                    self.last_nkro = nkro;
                 }
             }
         }

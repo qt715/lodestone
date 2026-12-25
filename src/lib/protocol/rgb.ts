@@ -161,19 +161,28 @@ export class KeychronRgbApi {
 
   /**
    * Stream a full RGB frame (`[r0, g0, b0, ...]`) directly into firmware RAM via `0xAD` (zero flash wear).
-   * Packs 9 LEDs per 32-byte raw HID packet (`flags = 0` awaits ACK on last chunk for pacing).
+   * Packs 9 LEDs per 32-byte raw HID packet: intermediate chunks set `flags = 1` (no reply) when the
+   * transport supports fire-and-forget writes, and the last chunk uses `flags = 0` to pace on one ACK.
    */
   async streamLiveFrame(rgb: Uint8Array): Promise<void> {
     const totalLeds = Math.floor(rgb.length / 3);
+    if (totalLeds === 0) return;
+    const canSend = typeof this.transport.send === 'function';
     for (let start = 0; start < totalLeds; start += 9) {
       const count = Math.min(9, totalLeds - start);
+      const isLast = start + count >= totalLeds;
       const packet = new Uint8Array(4 + count * 3);
       packet[0] = KC.LIVE_RGB_STREAM;
       packet[1] = start;
       packet[2] = count;
-      packet[3] = 0;
+      packet[3] = !isLast && canSend ? 1 : 0;
       packet.set(rgb.subarray(start * 3, (start + count) * 3), 4);
-      await this.transport.request(packet);
+      if (!isLast && canSend) {
+        await this.transport.send!(packet);
+      } else {
+        const reply = await this.transport.request(packet);
+        if (reply[0] === ID_UNHANDLED) throw new HidError('Live RGB streaming (0xAD) is unsupported');
+      }
     }
   }
 

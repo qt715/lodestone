@@ -57,9 +57,10 @@ dfu-util -l | grep -q "$DFU_ID" || {
 
 TS="$(date +%Y%m%d-%H%M%S)"
 BK1="$SCRIPT_DIR/backup-nj98-$TS.bin"
-BK2="$(mktemp)"
-VERIFY="$(mktemp)"
-trap 'rm -f "$BK2" "$VERIFY"' EXIT
+TMPDIR_WORK="$(mktemp -d)"
+BK2="$TMPDIR_WORK/bk2.bin"
+VERIFY="$TMPDIR_WORK/verify.bin"
+trap 'rm -rf "$TMPDIR_WORK"' EXIT
 
 echo "[3/4] Double-dumping 256 KiB flash backup before writing..."
 dfu-util -d "$DFU_ID" -a 0 -s 0x08000000:262144 -U "$BK1"

@@ -115,9 +115,13 @@ def apply_to_live_board(settings: dict) -> None:
         if rep[2] != 0:
             raise RuntimeError(f"SET_TRAVEL failed: status={rep[2]}")
 
-        # 3. Ensure 8000 Hz report rate (0xA7 0x04 0x00) + NKRO on (0xA7 0x06 0x01)
-        xfer([0xA7, 0x04, 0x00])
-        xfer([0xA7, 0x06, 0x01])
+        # 3. Ensure 8000 Hz report rate (0xA7 0x0E 0x00) + NKRO on (0xA7 0x13 0x01)
+        rep = xfer([0xA7, 0x0E, 0x00])
+        if rep[0] != 0xA7 or rep[1] != 0x0E or rep[2] != 0:
+            raise RuntimeError(f"REPORT_RATE_SET failed: reply={rep[:4].hex(' ')}")
+        rep = xfer([0xA7, 0x13, 0x01])
+        if rep[0] != 0xA7 or rep[1] != 0x13 or rep[2] != 0:
+            raise RuntimeError(f"NKRO_SET failed: reply={rep[:4].hex(' ')}")
 
         # 4. Save profile + keymap + settings to NVM (0xA9 0x1F SAVE_PROFILE)
         rep = xfer([0xA9, 0x1F, 0])
@@ -129,6 +133,14 @@ def apply_to_live_board(settings: dict) -> None:
             got = xfer([0x04, layer, row, col])
             got_kc = (got[4] << 8) | got[5]
             assert got_kc == kc, f"verify mismatch L{layer} r{row}c{col}: {got_kc:#x} != {kc:#x}"
+        got_rate = xfer([0xA7, 0x0D])
+        assert got_rate[0] == 0xA7 and got_rate[2] == 0 and got_rate[3] == 0, (
+            f"verify report rate failed: {got_rate[:5].hex(' ')}"
+        )
+        got_nkro = xfer([0xA7, 0x12])
+        assert got_nkro[0] == 0xA7 and got_nkro[2] == 0 and (got_nkro[3] & 1) == 1, (
+            f"verify NKRO failed: {got_nkro[:4].hex(' ')}"
+        )
 
         print(f"Restored & verified on {dev_path}:")
         print(f"  Keymap overrides: {len(settings['keymap_edits'])} keys applied")
@@ -146,13 +158,14 @@ def apply_to_live_board(settings: dict) -> None:
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
+    env_backup = os.environ.get("NJ98_STOCK_BACKUP")
     ap = argparse.ArgumentParser(description="Restore NJ98-CP V4S settings from a 256 KiB stock backup")
     ap.add_argument(
         "backup",
         type=Path,
-        nargs="?",
-        default=Path("/home/user/nj98-v4s-backup/nj98cp_v4s_3793_v411_dump1.bin"),
-        help="Path to 256 KiB NJ98-CP V4S stock backup dump",
+        nargs="?" if env_backup else None,
+        default=Path(env_backup) if env_backup else None,
+        help="Path to 256 KiB NJ98-CP V4S stock backup dump (or set $NJ98_STOCK_BACKUP)",
     )
     args = ap.parse_args()
     factory_json = repo_root / "src/lib/device/definitions/royuan/keydous_nj98cp_v4s_factory_keymap.json"

@@ -804,7 +804,7 @@ impl HallEngine {
         self.profile_dirty = true;
     }
 
-    /// Process one raw 7-bank × 16-rank AT32F405 ADC1 DMA double-buffer directly (zero copy!).
+    /// Gather one raw 7-bank × 16-rank AT32F405 ADC1 DMA frame into key order and run one 8 kHz scan.
     #[inline]
     pub fn process_dma_frame(&mut self, dma_banks: &[u16; DMA_FRAME_LEN]) {
         let mut ordered = [0u16; KEY_COUNT];

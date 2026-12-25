@@ -214,9 +214,8 @@ impl KeyboardCore {
                         self.keymap.macros[off + i] = req[4 + i];
                     }
                 }
-                if off + sz >= MACRO_BYTES {
-                    fx.save_nvm = true;
-                }
+                // Firmware debounces save_nvm after idle so partial macro uploads persist without thrashing flash.
+                fx.save_nvm = true;
             }
             0x10 => {
                 // MACRO_RESET
@@ -895,5 +894,24 @@ mod tests {
         core.handle_raw_hid(&make_req(&[0xA8, 6, 0, 0xFF, 0xFF, 0x03]), 0, &mut rep);
         assert_eq!(rep[2], 0);
         assert_eq!(rep[3], KEYS[0].led);
+
+        // Misc 0xA7 REPORT_RATE_SET (0x0E) + NKRO_SET (0x13) round-trip
+        let (_, fx_rate) = core.handle_raw_hid(&make_req(&[0xA7, 0x0E, 1]), 0, &mut rep);
+        assert_eq!(rep[0], 0xA7);
+        assert_eq!(rep[1], 0x0E);
+        assert_eq!(rep[2], 0);
+        assert!(fx_rate.save_nvm);
+        core.handle_raw_hid(&make_req(&[0xA7, 0x0D]), 0, &mut rep);
+        assert_eq!(rep[3], 1);
+
+        let (_, fx_nkro) = core.handle_raw_hid(&make_req(&[0xA7, 0x13, 0]), 0, &mut rep);
+        assert_eq!(rep[2], 0);
+        assert!(fx_nkro.save_nvm);
+        core.handle_raw_hid(&make_req(&[0xA7, 0x12]), 0, &mut rep);
+        assert_eq!(rep[3] & 1, 0);
+
+        // Unhandled 0xA7 subcommand (0x04 = LANGUAGE_SET) must return ID_UNHANDLED
+        core.handle_raw_hid(&make_req(&[0xA7, 0x04, 0]), 0, &mut rep);
+        assert_eq!(rep[0], ID_UNHANDLED);
     }
 }
